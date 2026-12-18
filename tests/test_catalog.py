@@ -1,0 +1,64 @@
+from jlcpcb_account_mcp import bom, catalog, inventory
+from jlcpcb_account_mcp.client import CATALOG_PATH, INVENTORY_PATH
+
+
+def row(code, power, stock, lib="expand", typ="Chip Resistor - Surface Mount", price=0.002, moq=1):
+    return {"componentCode": code, "componentModelEn": code + "-M", "componentTypeEn": typ,
+            "componentSpecificationEn": "0603", "componentLibraryType": lib, "stockCount": stock,
+            "minPurchaseNum": moq, "componentPrices": [{"startNumber": 1, "endNumber": -1, "productPrice": price}],
+            "attributes": [{"attribute_name_en": "Resistance", "attribute_value_name": "1k\u03a9"},
+                           {"attribute_name_en": "Power(Watts)", "attribute_value_name": power}]}
+
+
+class FakeClient:
+    """Serves canned API answers and records the calls made."""
+
+    def __init__(self, rows, inv=None):
+        self.rows, self.inv, self.calls = rows, inv or [], []
+
+    def post(self, path, body):
+        self.calls.append((path, body))
+        if path == INVENTORY_PATH:
+            return {"total": len(self.inv), "list": self.inv}
+        kw = body["keyword"]
+        hit = [r for r in self.rows if kw.startswith("C") and r["componentCode"] == kw] if kw[:1] == "C" and kw[1:].isdigit() else self.rows
+        return {"componentPageInfo": {"total": len(hit), "list": hit}}
+
+
+def test_search_filters_power_type_stock_and_sorts_by_price():
+    rows = [row("C1", "62.5mW", 10), row("C2", "100mW", 10, price=0.003), row("C3", "125mW", 5, price=0.001),
+            row("C4", "100mW", 0), row("C5", "100mW", 9, typ="Ferrite Beads")]
+    res = catalog.search_parts(FakeClient(rows), "1k\u03a9 0603", package="0603", type_contains="Chip Resistor",
+                               attributes={"Power(Watts)": ">=75mW", "Resistance": "1k\u03a9"})
+    assert [p["code"] for p in res["matches"]] == ["C3", "C2"]
+
+
+def test_keyword_is_sanitised_of_ohm_sign():
+    client = FakeClient([])
+    catalog.search_parts(client, "1k\u03a9 0603")
+    assert client.calls[0][1]["keyword"] == "1k 0603"
+
+
+def test_only_read_endpoints_exist():
+    from jlcpcb_account_mcp.client import ALLOWED_PATHS, JlcClient
+    assert ALLOWED_PATHS == {INVENTORY_PATH, CATALOG_PATH}
+    try:
+        JlcClient().post("/api/anything/delete", {})
+    except ValueError:
+        return
+    raise AssertionError("write-looking endpoint was not rejected")
+
+
+def test_bom_gap_cost_uses_moq():
+    inv = [{"componentCode": "C1", "privateStock": 3}]
+    client = FakeClient([row("C1", "100mW", 100, price=0.01, moq=10)], inv)
+    items = inventory.fetch_inventory(client)
+    out = bom.analyse_bom(client, {"C1": 5}, items, boards=2)  # needs 10, owns 3 -> buy 7, MOQ 10
+    line = out["lines"][0]
+    assert (line["required"], line["owned"], line["missing"], line["buy_qty"]) == (10, 3, 7, 10)
+    assert out["total_buy_cost_usd"] == 0.1
+
+
+def test_parse_kicad_style_bom():
+    text = 'Designator,Quantity,LCSC Part #\n"R1,R2",2,C105637\nC1,1,\nR3,1,C105637\n'
+    assert bom.parse_bom_csv(text) == {"C105637": 3}

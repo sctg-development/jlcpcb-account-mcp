@@ -1,0 +1,10 @@
+# Personal account data: never publish.
+data/
+tools/*.out
+*.local.json
+# Python
+__pycache__/
+.venv/
+dist/
+*.egg-info/
+.pytest_cache/
