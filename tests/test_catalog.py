@@ -90,3 +90,34 @@ def test_find_browser_honours_override(tmp_path, monkeypatch):
     exe.write_text("")
     assert launcher.find_browser(str(exe)) == exe
     assert launcher.find_browser(str(tmp_path / "missing.exe")) is None
+
+
+def test_seed_profile_writes_name_once(tmp_path):
+    import json
+    from jlcpcb_account_mcp import launcher
+    launcher.seed_profile(tmp_path)
+    prefs = tmp_path / "Default" / "Preferences"
+    assert json.loads(prefs.read_text())["profile"]["name"] == launcher.window_name()
+    prefs.write_text('{"kept": true}')
+    launcher.seed_profile(tmp_path)  # an existing profile must never be overwritten
+    assert json.loads(prefs.read_text()) == {"kept": True}
+
+
+def test_browser_preference_order_is_edge_chrome_chromium_opera(monkeypatch):
+    from jlcpcb_account_mcp import launcher
+    monkeypatch.setenv("PROGRAMFILES", "PF")
+    monkeypatch.setenv("PROGRAMFILES(X86)", "PF86")
+    monkeypatch.setenv("LOCALAPPDATA", "LA")
+    paths = [str(p) for p in launcher._windows_candidates()]
+    first = lambda word: next(i for i, p in enumerate(paths) if word in p)  # noqa: E731
+    assert first("Edge") < first("Google") < first("Chromium") < first("Opera") < first("Brave")
+
+
+def test_datasheet_url_allow_list_and_filename():
+    from jlcpcb_account_mcp import datasheets
+    assert datasheets.is_allowed_url("https://www.lcsc.com/datasheet/x.pdf")
+    assert datasheets.is_allowed_url("https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/a.pdf?x=1")
+    assert not datasheets.is_allowed_url("http://www.lcsc.com/x.pdf")        # not https
+    assert not datasheets.is_allowed_url("https://evil.example/lcsc.com")     # host does not match
+    assert not datasheets.is_allowed_url("https://notlcsc.com/x.pdf")
+    assert datasheets.safe_filename("C1", "KF301/5.0 2P") == "C1_KF301_5.0_2P.pdf"

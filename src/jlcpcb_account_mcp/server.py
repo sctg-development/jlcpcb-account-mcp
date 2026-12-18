@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
 
-from . import bom, catalog, inventory, launcher
+from . import bom, catalog, datasheets, inventory, launcher
 from .client import JlcClient
 
 mcp = FastMCP("jlcpcb-account")
@@ -83,6 +84,22 @@ async def check_bom(bom_csv: str, boards: int = 1) -> dict[str, Any]:
     return await asyncio.to_thread(bom.analyse_bom, _client, need, items, boards)
 
 
+@mcp.tool()
+async def download_datasheets(codes: list[str], directory: str) -> list[dict[str, Any]]:
+    """Download the datasheet PDF of each LCSC code (``["C474881", ...]``) into ``directory``.
+
+    Files are named ``<code>_<model>.pdf``; existing files are kept, so a re-run only fetches
+    what is missing. Links come from the JLCPCB catalogue and only JLCPCB/LCSC hosts are
+    contacted. Returns one entry per code: ``downloaded``, ``exists`` or ``failed`` (with reasons).
+    """
+    unique = list(dict.fromkeys(c.strip().upper() for c in codes if c.strip()))
+    found = [(c, await asyncio.to_thread(catalog.get_part, _client, c)) for c in unique]
+    results = [{"code": c, "status": "failed", "errors": ["not found in the catalogue"]} for c, p in found if p is None]
+    parts = [p for _, p in found if p is not None]
+    results += await asyncio.to_thread(datasheets.download_datasheets, parts, Path(directory))
+    return sorted(results, key=lambda r: r["code"])
+
+
 class _Consent(BaseModel):
     """Form shown to the user before a browser is started."""
 
@@ -120,6 +137,7 @@ async def launch_browser(ctx: Context, confirmed: bool = False) -> dict[str, Any
     if not confirmed:
         return {"status": "declined", "command": command}
     profile.mkdir(parents=True, exist_ok=True)
+    launcher.seed_profile(profile)
     try:
         await asyncio.to_thread(launcher.start_browser, command, port)
     except TimeoutError as exc:

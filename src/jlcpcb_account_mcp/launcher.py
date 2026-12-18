@@ -27,21 +27,27 @@ START_URL = "https://jlcpcb.com/"
 
 # Executable names looked up on the PATH, in order of preference.
 _PATH_NAMES = ("msedge", "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
-               "brave", "brave-browser")
+               "opera", "brave", "brave-browser", "vivaldi")
 
 
 def _windows_candidates() -> list[Path]:
-    """Usual install locations of Edge, Chrome and Brave on Windows."""
+    """Usual install locations on Windows, ordered by preference: Edge, Chrome, Chromium, Opera, others.
+
+    The browser is the outer loop on purpose: Edge lives in "Program Files (x86)" and must win
+    over a Chrome found earlier in "Program Files".
+    """
     roots = [os.environ.get(v) for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
     suffixes = (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe",
-                r"BraveSoftware\Brave-Browser\Application\brave.exe")
-    return [Path(r) / s for r in roots if r for s in suffixes]
+                r"Chromium\Application\chrome.exe", r"Programs\Opera\opera.exe", r"Programs\Opera GX\opera.exe",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Vivaldi\Application\vivaldi.exe")
+    return [Path(r) / suffix for suffix in suffixes for r in roots if r]
 
 
 def _macos_candidates() -> list[Path]:
     """Usual install locations on macOS."""
     apps = ("Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Google Chrome.app/Contents/MacOS/Google Chrome",
-            "Chromium.app/Contents/MacOS/Chromium", "Brave Browser.app/Contents/MacOS/Brave Browser")
+            "Chromium.app/Contents/MacOS/Chromium", "Opera.app/Contents/MacOS/Opera",
+            "Brave Browser.app/Contents/MacOS/Brave Browser", "Vivaldi.app/Contents/MacOS/Vivaldi")
     return [Path("/Applications") / a for a in apps]
 
 
@@ -83,10 +89,37 @@ def default_profile_dir() -> Path:
     return base / "jlcpcb-account-mcp" / "browser-profile"
 
 
+def window_name() -> str:
+    """Profile name shown by the browser, so the window with the open debugging port stands out."""
+    return os.environ.get("JLCPCB_WINDOW_NAME", "JLCPCB MCP - debug port open")
+
+
+def seed_profile(profile: Path) -> None:
+    """Give a *new* profile a recognisable name and a dark scheme (never touches an existing one).
+
+    Chromium reads ``Default/Preferences`` at start-up. We write it only when it does not exist yet,
+    so we never overwrite what the browser (or the user) saved later. ``JLCPCB_WINDOW_COLOR``
+    (``#RRGGBB``) sets the theme colour; browsers that ignore these keys simply keep their defaults.
+    """
+    prefs = profile / "Default" / "Preferences"
+    if prefs.exists():
+        return
+    theme: dict = {"color_scheme2": 2}  # 2 = dark
+    color = os.environ.get("JLCPCB_WINDOW_COLOR", "#B00020").lstrip("#")
+    try:
+        rgb = int(color, 16)
+        theme["user_color2"] = (0xFF000000 | rgb) - (1 << 32)  # signed ARGB, as Chromium stores it
+    except ValueError:
+        pass
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(json.dumps({"profile": {"name": window_name()}, "browser": {"theme": theme}}), encoding="utf-8")
+
+
 def build_command(browser: Path, port: int, profile: Path) -> list[str]:
     """Return the argument list that starts the browser for this server."""
     return [str(browser), f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1",
-            f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", START_URL]
+            f"--user-data-dir={profile}", "--force-dark-mode", "--no-first-run", "--no-default-browser-check",
+            START_URL]
 
 
 def debug_port_answers(port: int, timeout: float = 2.0) -> bool:
