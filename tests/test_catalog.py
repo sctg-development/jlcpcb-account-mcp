@@ -74,3 +74,19 @@ def test_minimum_line_topup_is_capped_by_stock_and_never_below_need():
 def test_parse_kicad_style_bom():
     text = 'Designator,Quantity,LCSC Part #\n"R1,R2",2,C105637\nC1,1,\nR3,1,C105637\n'
     assert bom.parse_bom_csv(text) == {"C105637": 3}
+
+
+def test_launcher_command_is_localhost_with_dedicated_profile(tmp_path):
+    from pathlib import Path
+    from jlcpcb_account_mcp import launcher
+    cmd = launcher.build_command(Path("/x/browser"), 9333, tmp_path)
+    assert "--remote-debugging-port=9333" in cmd and "--remote-debugging-address=127.0.0.1" in cmd
+    assert f"--user-data-dir={tmp_path}" in cmd and cmd[-1] == launcher.START_URL
+
+
+def test_find_browser_honours_override(tmp_path, monkeypatch):
+    from jlcpcb_account_mcp import launcher
+    exe = tmp_path / "chrome.exe"
+    exe.write_text("")
+    assert launcher.find_browser(str(exe)) == exe
+    assert launcher.find_browser(str(tmp_path / "missing.exe")) is None

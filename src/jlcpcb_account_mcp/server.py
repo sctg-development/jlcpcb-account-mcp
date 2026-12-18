@@ -6,9 +6,10 @@ import asyncio
 import os
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from pydantic import BaseModel
 
-from . import bom, catalog, inventory
+from . import bom, catalog, inventory, launcher
 from .client import JlcClient
 
 mcp = FastMCP("jlcpcb-account")
@@ -80,6 +81,51 @@ async def check_bom(bom_csv: str, boards: int = 1) -> dict[str, Any]:
     need = bom.parse_bom_csv(bom_csv)
     items = await asyncio.to_thread(inventory.fetch_inventory, _client)
     return await asyncio.to_thread(bom.analyse_bom, _client, need, items, boards)
+
+
+class _Consent(BaseModel):
+    """Form shown to the user before a browser is started."""
+
+    start_browser: bool = False
+
+
+@mcp.tool()
+async def launch_browser(ctx: Context, confirmed: bool = False) -> dict[str, Any]:
+    """Start a Chromium browser (Edge, Chrome, Brave...) with the debugging port this server needs.
+
+    Use it when another tool reports that the debugging port is unreachable. The user is
+    asked for permission first (the exact command is shown); nothing starts without it. A
+    dedicated profile is used, so the user must log in to jlcpcb.com once in the window
+    that opens. If the client cannot show the permission form, ask the user yourself in
+    the chat, then call again with ``confirmed=True``. A browser already listening on the
+    port is left alone.
+    """
+    port = _client.port
+    if await asyncio.to_thread(launcher.debug_port_answers, port):
+        return {"status": "already_running", "port": port,
+                "note": "Something already answers on this port; log in to jlcpcb.com there."}
+    browser = launcher.find_browser()
+    if browser is None:
+        return {"status": "no_browser", "note": "No Chromium-based browser found; set JLCPCB_BROWSER to its path."}
+    profile = launcher.default_profile_dir()
+    command = launcher.build_command(browser, port, profile)
+    if not confirmed:
+        try:
+            answer = await ctx.elicit("Start this browser with the DevTools port open on localhost?\n"
+                                      + " ".join(command), _Consent)
+            confirmed = answer.action == "accept" and answer.data.start_browser
+        except Exception:  # client without elicitation support
+            return {"status": "needs_confirmation", "command": command,
+                    "note": "Ask the user, then call launch_browser(confirmed=True)."}
+    if not confirmed:
+        return {"status": "declined", "command": command}
+    profile.mkdir(parents=True, exist_ok=True)
+    try:
+        await asyncio.to_thread(launcher.start_browser, command, port)
+    except TimeoutError as exc:
+        return {"status": "timeout", "note": str(exc), "command": command}
+    return {"status": "started", "port": port, "profile": str(profile),
+            "note": "Log in to jlcpcb.com in the new window (once), then retry the failed call."}
 
 
 def main() -> None:
