@@ -7,6 +7,8 @@ assistant work with **your own JLCPCB account**:
 * **`search_catalogue`** — catalogue search with stock, price tiers, MOQ and parametric filters
   ("1k, 0603, >= 75 mW, in stock"), flagging parts you already own.
 * **`get_part`**, **`inventory_value`**, **`check_bom`** — lookup, replacement value, and "what must I buy" for a BOM.
+* **`download_datasheets`** — saves the PDF datasheet of LCSC codes into a folder.
+* **`launch_browser`** — starts the dedicated Edge/Chrome window the server needs, after your consent.
 
 Goal: faster prototyping — pick parts you already hold, and when you must buy,
 buy from JLCPCB/LCSC with the stock, price and MOQ checked up front.
@@ -52,7 +54,31 @@ and never closes one. Log in to jlcpcb.com once in the window that opens. Overri
 > Anything that can reach port 9222 controls that browser. Use a dedicated profile
 > (log in to JLCPCB only), keep it on localhost, and close it when finished.
 
-## Install and use
+## Install from the latest release (Windows, no clone needed)
+
+Every push to `main` builds a wheel and publishes it as the **latest GitHub release**. The version is
+the UTC build time (`YYYY.MM.DD.HHMMSS`), so a newer build always has a higher version. You only need
+[uv](https://docs.astral.sh/uv/) (`winget install --id astral-sh.uv`).
+
+In PowerShell, install (or upgrade to) the latest build:
+
+```powershell
+$url = (Invoke-RestMethod https://api.github.com/repos/sctg-development/jlcpcb-account-mcp/releases/latest).assets[0].browser_download_url
+uv tool install --force $url
+```
+
+Register it in Claude Code, then ask the assistant to call `launch_browser` (or start the browser yourself, see above):
+
+```powershell
+claude mcp add jlcpcb -- jlcpcb-account-mcp
+```
+
+To update later, run the two `$url` / `uv tool install --force` lines again, then `/mcp` > Reconnect in Claude Code.
+You can also download the `.whl` by hand from the [Releases page](https://github.com/sctg-development/jlcpcb-account-mcp/releases/latest)
+and run `uv tool install --force <file>.whl`. The wheel is pure Python and has no Windows-specific code; Windows is
+simply where it is built and tested.
+
+## Install from a clone (development)
 
 Requires [uv](https://docs.astral.sh/uv/).
 

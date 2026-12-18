@@ -1,0 +1,56 @@
+# Builds the Windows wheel on every push and publishes it as the "latest" GitHub release.
+#
+# Version = UTC timestamp of the build (YYYY.MM.DD.HHMMSS, a valid PEP 440 version that always
+# increases), written into pyproject.toml *inside the runner only*: the repository keeps its
+# placeholder version, so no commit is needed to release.
+name: wheel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # create the release and its tag
+
+jobs:
+  wheel:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Run the tests
+        run: uv run pytest -q
+
+      - name: Stamp the version
+        id: version
+        run: |
+          version="$(date -u +%Y.%m.%d.%H%M%S)"
+          sed -i "s/^version = .*/version = \"${version}\"/" pyproject.toml
+          grep '^version' pyproject.toml
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the wheel
+        run: uv build --wheel
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" dist/*.whl --target "${GITHUB_SHA}" --latest \
+            --title "jlcpcb-account-mcp ${VERSION}" \
+            --notes "Automatic build of ${GITHUB_SHA} (UTC timestamp version). Install: see the README."
+
+      - name: Keep only the 10 most recent releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[10:][].tagName' | while read -r tag; do
+            gh release delete "$tag" --cleanup-tag --yes
+          done
