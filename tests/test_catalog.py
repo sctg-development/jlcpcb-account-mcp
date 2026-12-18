@@ -59,6 +59,18 @@ def test_bom_gap_cost_uses_moq():
     assert out["total_buy_cost_usd"] == 0.1
 
 
+def test_cheap_line_is_topped_up_to_the_minimum_line_price():
+    # 0.002 USD each: 4 parts cost 0.008 < 0.01, so JLCPCB bills 0.01 and 5 parts are free.
+    prices = [{"from": 1, "to": None, "unit_price_usd": 0.002}]
+    assert bom.fill_minimum_line(prices, 4, stock=10_000) == (5, 0.01)
+
+
+def test_minimum_line_topup_is_capped_by_stock_and_never_below_need():
+    prices = [{"from": 1, "to": None, "unit_price_usd": 0.002}]
+    assert bom.fill_minimum_line(prices, 4, stock=4) == (4, 0.01)
+    assert bom.fill_minimum_line(prices, 20, stock=10_000) == (20, 0.04)  # already above the minimum
+
+
 def test_parse_kicad_style_bom():
     text = 'Designator,Quantity,LCSC Part #\n"R1,R2",2,C105637\nC1,1,\nR3,1,C105637\n'
     assert bom.parse_bom_csv(text) == {"C105637": 3}

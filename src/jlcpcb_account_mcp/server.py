@@ -74,6 +74,8 @@ async def check_bom(bom_csv: str, boards: int = 1) -> dict[str, Any]:
     """Compare a BOM (CSV text with an LCSC part-number column) with your inventory.
 
     Returns per line: required, owned, missing, catalogue stock, and the cost to buy the gap.
+    JLCPCB bills at least 0.01 USD per line, so cheap lines are topped up with free spares
+    (``spare_qty``) to keep stock for later projects.
     """
     need = bom.parse_bom_csv(bom_csv)
     items = await asyncio.to_thread(inventory.fetch_inventory, _client)

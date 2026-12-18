@@ -92,6 +92,17 @@ Implemented in `tools/query_resistor_example.js`:
 Note: a part already in the user's inventory (section 1) should be preferred
 over any catalogue choice; cross-check `componentCode` before buying.
 
+## Ordering rule: 0.01 USD minimum per line
+
+JLCPCB bills **at least 0.01 USD per order line**, whatever the part. A line of
+4 resistors at 0.002 USD costs 0.01 USD, exactly like 5 of them. So for cheap
+parts the spares are free and should always be bought (they go into
+"My Inventory" and cover the next project). `bom.fill_minimum_line` applies it:
+the quantity is raised to the largest one costing at most 0.01 USD (price tiers
+honoured, capped by catalogue stock and by `MAX_TOPUP_QTY`), and `check_bom`
+reports it as `spare_qty`. The MOQ still applies first. Lines above 0.01 USD
+are never changed.
+
 ## Valuation
 
 `tools/cat.js` looks up every inventory code (`presaleType:"stock"`,
