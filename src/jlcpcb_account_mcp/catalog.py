@@ -47,6 +47,8 @@ def to_part(row: dict[str, Any], channel: str = "stock") -> dict[str, Any]:
     """Convert a raw API row into the compact structure exposed to the assistant."""
     return {
         "code": row.get("componentCode"),
+        # Internal numeric id (the cart API calls it ``lcscComponentId``).
+        "component_id": row.get("componentId"),
         "model": row.get("componentModelEn"),
         "brand": row.get("componentBrandEn"),
         "package": row.get("componentSpecificationEn"),

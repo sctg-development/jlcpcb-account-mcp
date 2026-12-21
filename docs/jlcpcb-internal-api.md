@@ -70,6 +70,62 @@ for capacitors); it did not return results for resistors in our test, so it is
 **not** relied upon. Category ids seen: Resistors `productTypeId 1`,
 Chip Resistor - Surface Mount `componentTypeId 2980`.
 
+## 4. Parts cart (observed 2026-12-21, captured with `tools/cdp_capture.py`)
+
+**Add** (writes to the account; the only write endpoint this project calls, never checkout):
+`POST /api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods`
+
+```json
+{"goodsType":5,"turnBuy":false,
+ "smtComponentAddCartGoodsVOS":[{"componentCode":"C1710","lcscComponentId":2062,
+                                 "presaleNumber":1,"presaleType":"stock"}]}
+```
+* `lcscComponentId` = `componentId` of the catalogue row (section 2); `presaleType` = the channel
+  the part was found in (`stock`/`buy`/`post`); `presaleNumber` = quantity.
+* The array takes several lines; the code sends them 20 at a time.
+* Answer: `{"code":200,"data":"<token>"}`.
+* **Adding is cumulative**: 1 in the cart + adding 208 gave 209 (the user then edited it by hand).
+  Re-running a BOM therefore doubles the quantities: read `view_cart` first.
+
+**List**: `GET /api/overseas-pcb-order/v1/smtComponentShopCart/querySmtCartGoods?pageSize=N&_t=<ms>`
+* `pageSize` is capped at **100** and no paging parameter is known: prefer the paged endpoint below.
+* `data`: `totalPrice`, `totalSize`, `goodsResultVOList[]` with `componentCode`, `presaleNumber`,
+  `goodsPrice` (unit), `goodsMoney` (line), `stockCount`, `presaleType`, `shoppingCartKeyId`...
+**Paged list** (what the Parts Cart page uses, implemented by `cart.view_cart`):
+`POST /api/overseas-smt-component-order-platform/v1/overseasSmtComponentOrder/smtComponentShopCart/querySmtComponentCartGoods`
+with `{"cartType":"","pageSize":20,"currentPage":1,"pageNum":1,"keywords":"","keyword":""}`.
+`data.list[]` = cart entries (`shoppingCartKeyId`, `goodsCode`, `cartQuantity`, `cartPrice`, `chosen`,
+`goodsResultVOList[]` = the lines, same fields as above); `data.pages` / `total` for paging.
+
+**Saved lists** ("My Saved Lists" tab), same base path as above: `GET .../selectCustomerCollectList`
+-> `[{listName, collectedKeyId, creatorName}]`; `POST .../selectCollectList`
+`{"pageNum":1,"pageSize":50,"grouped":false,"keyword":"","listNames":["TestList"]}` -> paged items.
+Observed only with EMPTY lists (the website never filled the author's lists), so the item fields are
+unknown. Implemented read-only (`saved_lists` tool, raw rows).
+
+**BOM import flow of the website** (seen once, not implemented; our direct add is simpler):
+`bomMatchRecordController/uploadBomFile` -> `getParseStatus` (polled) -> `getMatchResult`
+`{bomUuid, patchNumber, showManualOnlyFlag}` -> `calComponentPrice` -> `addSmtComponentGoods` under the
+`overseas-smt-component-order-platform` prefix (same body plus `componentModel`, `recommendNumber`,
+`quotationBomRecordDetailAccessId`) and `updateBomMatchDetail`.
+
+**Seen but deliberately NOT implemented**: `checkoutCart` (starts an order: this project never orders),
+`deleteSmtComponentCartGoods` and the quantity edit (a first capture was lost before their bodies were
+saved; to implement, re-capture them with `tools/cdp_capture.py`).
+
+## 5. Local cache
+
+SQLite file (`JLCPCB_CACHE_DIR`, default `~/.local/share/jlcpcb-account-mcp/cache.sqlite3`, or
+`%LOCALAPPDATA%` on Windows) with tables `inventory`, `parts`, `searches`, `meta`; each row has an
+UTC `updated_at`. Code: `cache.py` (storage), `cached.py` (policy).
+
+* Every successful live answer is written (searches also feed `parts`).
+* On a live failure (browser closed, session expired, API error) the read tools answer from the cache
+  with `source: "cache"`, `updated_at` and `live_error`. `use_cache`: `fallback` (default), `only`, `never`.
+* `refresh_cache(scope, codes)`: no `codes` = global refresh; with `codes` = line by line (an inventory
+  code no longer owned is deleted from the cache). `cache_status` shows counts and dates.
+* A search is only answered from the cache when its parameters are exactly those of a past search.
+
 ## Recipe: "1k, 0603, >= 75 mW, in immediate stock"
 
 Implemented in `tools/query_resistor_example.js`:

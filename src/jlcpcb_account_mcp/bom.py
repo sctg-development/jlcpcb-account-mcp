@@ -6,7 +6,7 @@ import csv
 import io
 import re
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable
 
 from . import catalog
 
@@ -21,12 +21,11 @@ def parse_bom_csv(text: str) -> dict[str, int]:
     ``Quantity`` column; if absent it is the number of designators on the line.
     Lines without a valid ``Cxxxxxx`` code are ignored.
     """
-    sample = text[:2048]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+    # The csv.Sniffer guesses wrongly on short or heavily quoted files (it returned a
+    # nonsense delimiter on a 3-column BOM), so count the candidates on the header line instead.
+    header_line = text.lstrip("\ufeff").splitlines()[0] if text.strip() else ""
+    delimiter = max(",;\t", key=lambda d: (header_line.count(d), d == ","))
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")), delimiter=delimiter)
     headers = reader.fieldnames or []
     code_col = next((h for h in headers if re.search(r"lcsc|jlc.*part|supplier part", h, re.I)), None)
     qty_col = next((h for h in headers if re.fullmatch(r"\s*(qty|quantity)\s*", h, re.I)), None)
@@ -79,20 +78,23 @@ def fill_minimum_line(prices: list[dict[str, Any]], needed: int, stock: int) -> 
 
 
 def analyse_bom(client: catalog._Poster, need: dict[str, int], inventory: list[dict[str, Any]],
-                boards: int = 1) -> dict[str, Any]:
+                boards: int = 1,
+                part_lookup: Callable[[str], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     """For each BOM line report what you own, what is missing, and the cost to buy the gap.
 
     ``boards`` multiplies the per-board quantities. The purchase quantity is
     raised to the catalogue MOQ, then topped up for free to the 0.01 USD minimum
     line price (see ``fill_minimum_line``); ``spare_qty`` is the part of the
     purchase beyond what is missing. Cost uses the price tier of the final quantity.
+    ``part_lookup`` replaces the live catalogue query (used to add the cache fallback).
     """
+    lookup = part_lookup or (lambda code: catalog.get_part(client, code))
     owned = {i["code"]: i["quantity"] for i in inventory}
     lines, total = [], 0.0
     for code, per_board in sorted(need.items()):
         required = per_board * boards
         missing = max(0, required - owned.get(code, 0))
-        part = catalog.get_part(client, code)
+        part = lookup(code)
         line: dict[str, Any] = {"code": code, "required": required, "owned": owned.get(code, 0), "missing": missing,
                                 "model": part and part["model"], "library": part and part["library"],
                                 "catalogue_stock": part and part["stock"]}

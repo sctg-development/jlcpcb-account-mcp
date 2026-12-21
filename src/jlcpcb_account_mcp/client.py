@@ -8,7 +8,8 @@ whoever can reach that port controls the browser.
 
 Safety rails (visible on purpose, so JLCPCB or anyone else can audit them):
 
-* Only the read-only endpoints listed in ``ALLOWED_PATHS`` can be called.
+* Only the read-only endpoints listed in ``ALLOWED_PATHS`` (plus the cart listing) can be called,
+  and a single write endpoint (add to cart) exists, reachable only through ``write``.
 * Calls are serialised and throttled (``min_interval`` seconds apart).
 """
 
@@ -28,8 +29,20 @@ INVENTORY_PATH = ("/api/overseas-smt-component-order-platform/v1/overseasSmtComp
                   "myLibrary/selectPresaleComponentStockPage")
 CATALOG_PATH = "/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList/v2"
 
-# Read-only endpoints only. Adding anything here must be a conscious decision.
-ALLOWED_PATHS = frozenset({INVENTORY_PATH, CATALOG_PATH})
+CART_QUERY_PATH = "/api/overseas-pcb-order/v1/smtComponentShopCart/querySmtCartGoods"  # GET
+_ORDER_PLATFORM = "/api/overseas-smt-component-order-platform/v1/overseasSmtComponentOrder/smtComponentShopCart/"
+# Paged cart listing used by the website's Parts Cart page (20 per page, no 100-line ceiling).
+CART_PAGE_PATH = _ORDER_PLATFORM + "querySmtComponentCartGoods"  # POST
+SAVED_LISTS_PATH = _ORDER_PLATFORM + "selectCustomerCollectList"  # GET: names of "My Saved Lists"
+SAVED_LIST_ITEMS_PATH = _ORDER_PLATFORM + "selectCollectList"  # POST: items of one or all lists
+CART_ADD_PATH = "/api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods"  # POST, writes!
+
+# Read-only endpoints. Adding anything here must be a conscious decision.
+ALLOWED_PATHS = frozenset({INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH})
+GET_PATHS = frozenset({CART_QUERY_PATH, SAVED_LISTS_PATH})
+# The ONLY endpoint that changes your account (adds lines to the parts cart; it never pays or
+# orders). It is reachable through ``JlcClient.write`` only, so no read helper can hit it by accident.
+WRITE_PATHS = frozenset({CART_ADD_PATH})
 
 
 class JlcError(RuntimeError):
@@ -69,19 +82,37 @@ class JlcClient:
         raise NoJlcTab("Open https://jlcpcb.com in the debugging browser and log in, then retry.")
 
     def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        """POST ``body`` as JSON to an allowed ``path`` and return ``response["data"]``.
+        """POST ``body`` as JSON to a read-only ``path`` and return ``response["data"]``.
 
         Raises ``ValueError`` for a path outside the allow-list, ``NoJlcTab`` when
         the browser is not ready and ``JlcApiError`` for an API-level failure.
         """
         if path not in ALLOWED_PATHS:
             raise ValueError(f"Endpoint not allowed (read-only allow-list): {path}")
+        return self._call("POST", path, body)
+
+    def get(self, path: str) -> Any:
+        """GET one of the read-only ``GET_PATHS`` and return ``response["data"]``."""
+        if path not in GET_PATHS:
+            raise ValueError(f"Endpoint not allowed for GET: {path}")
+        # 100 is the API maximum ("pageSize cannot exceed 100"); the site itself asks for 5.
+        query = f"pageSize=100&_t={int(time.time() * 1000)}" if path == CART_QUERY_PATH else f"_t={int(time.time() * 1000)}"
+        return self._call("GET", f"{path}?{query}", None)
+
+    def write(self, path: str, body: dict[str, Any]) -> Any:
+        """POST to a write endpoint (``WRITE_PATHS``). Callers must have the user's consent first."""
+        if path not in WRITE_PATHS:
+            raise ValueError(f"Endpoint not allowed (write allow-list): {path}")
+        return self._call("POST", path, body)
+
+    def _call(self, method: str, path: str, body: dict[str, Any] | None) -> Any:
+        """Run one same-origin ``fetch`` in the tab, serialised and throttled, and unwrap ``data``."""
         # ensure_ascii escapes non-ASCII (e.g. the ohm sign) so the JS literal is safe.
-        js = (
-            "(async()=>{const r=await fetch(%s,{method:'POST',credentials:'include',"
-            "headers:{'content-type':'application/json'},body:%s});return await r.text();})()"
-            % (json.dumps(path), json.dumps(json.dumps(body)))
-        )
+        options = {"method": method, "credentials": "include"}
+        if body is not None:
+            options.update(headers={"content-type": "application/json"}, body=json.dumps(body))
+        js = ("(async()=>{const r=await fetch(%s,%s);return await r.text();})()"
+              % (json.dumps(path), json.dumps(options)))
         with self._lock:  # serialise + throttle: be gentle with JLCPCB's servers
             wait = self.min_interval - (time.monotonic() - self._last_call)
             if wait > 0:
@@ -93,7 +124,8 @@ class JlcClient:
         payload = json.loads(text)
         if payload.get("code") != 200:
             raise JlcApiError(f"code={payload.get('code')} message={payload.get('msg') or payload.get('message')}")
-        return payload.get("data") or {}
+        data = payload.get("data")
+        return {} if data is None else data
 
     def _evaluate(self, expression: str) -> str:
         """Run ``expression`` (an async JS expression) in the tab and return its string value."""

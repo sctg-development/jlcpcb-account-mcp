@@ -16,6 +16,7 @@ Language: English (project convention).
 | Path | Role |
 |---|---|
 | `tools/cdp-capture.ps1` | Attaches to a tab of a dedicated Edge profile (port 9222) and saves XHR/fetch responses (no headers/cookies). |
+| `tools/cdp_capture.py` | Cross-platform capture of the API calls of **all** tabs (new tabs included) while you click; used to find the cart endpoints. |
 | `tools/run.ps1` | Runs a JS async expression inside the jlcpcb tab (same-origin, uses the logged-in session) and saves the string result. |
 | `tools/inv.js`, `tools/cat.js` | Inventory dump; catalogue price lookup for every inventory part. |
 | `tools/query_resistor_example.js` | Worked example: 1k / 0603 / >=75 mW / in stock. |
@@ -23,10 +24,21 @@ Language: English (project convention).
 | `jlc-probe.js` | Pure browser-console variant (paste into DevTools) that records fetch/XHR and ranks parts-list responses. |
 | `data/` | Snapshots of the user's own data. **Git-ignored, never publish.** |
 
+## Code layout (`src/jlcpcb_account_mcp/`)
+
+| Module | Role |
+|---|---|
+| `client.py` | CDP client; read allow-list + the single write endpoint (add to cart) reachable only via `write` |
+| `cache.py` / `cached.py` | SQLite cache and the live-first / cache-fallback policy (see API doc, section 5) |
+| `cart.py` | View the cart (paged), read saved lists, plan and add lines (also from a BOM) |
+| `catalog.py`, `inventory.py`, `bom.py`, `datasheets.py`, `launcher.py`, `server.py` | Search, inventory, BOM analysis, datasheets, browser start, MCP tools |
+
 ## Security notes
 
 * The Edge instance is started with `--remote-debugging-port=9222` and a
   **dedicated profile** (`--user-data-dir`) so only the jlcpcb session is exposed.
   Close it when finished: any local process can drive it while it is open.
 * Scripts never persist request headers, cookies or tokens.
-* All calls are read-only and throttled (800 ms between requests).
+* All calls are throttled (800 ms between requests) and read-only, except **add to cart**, which the
+  user must approve (exact list shown) each time; nothing is ever ordered or paid by this project.
+* The cache holds your inventory in clear text on disk (same sensitivity as `data/`).

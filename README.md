@@ -96,6 +96,18 @@ Repository: https://github.com/sctg-development/jlcpcb-account-mcp
 Example questions: *"Which 1k 0603 resistors >= 75 mW are in stock, and do I already own any?"*,
 *"Here is my BOM CSV: what do I still have to buy, and for how much?"*
 
+## Local cache
+
+Each live answer is saved in a local SQLite cache with its date. If JLCPCB cannot be reached the tools
+answer from it (`source: "cache"`, `updated_at`). `refresh_cache` renews it globally or for given codes,
+`cache_status` shows what it holds; `use_cache="only"` works fully offline. Folder: `JLCPCB_CACHE_DIR`.
+
+## Cart from a BOM
+
+`cart_from_bom` (or `add_to_cart` for explicit codes) builds your JLCPCB parts cart: it subtracts your
+inventory, applies the 0.01 USD spares rule, shows the exact list and **asks your approval** before
+writing. Nothing is ordered or paid. `view_cart` reads the whole cart and `saved_lists` your "My Saved Lists" (read-only). Adding is cumulative: check `view_cart` before re-running.
+
 ## Caveats
 
 * Inventory value is a **replacement cost** at current catalogue prices, not what you paid.
