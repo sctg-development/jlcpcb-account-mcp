@@ -25,56 +25,128 @@ from pathlib import Path
 
 START_URL = "https://jlcpcb.com/"
 
-# Executable names looked up on the PATH, in order of preference.
-_PATH_NAMES = ("msedge", "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
-               "opera", "brave", "brave-browser", "vivaldi")
+# Executable names looked up on the PATH, as (display name, executable), in order of preference.
+_PATH_NAMES = (("Microsoft Edge", "msedge"), ("Microsoft Edge", "microsoft-edge"), ("Google Chrome", "chrome"),
+               ("Google Chrome", "google-chrome"), ("Google Chrome", "google-chrome-stable"),
+               ("Chromium", "chromium"), ("Chromium", "chromium-browser"), ("Opera", "opera"),
+               ("Brave", "brave"), ("Brave", "brave-browser"), ("Vivaldi", "vivaldi"))
+
+# Release channels shipped as separate installs by Edge/Chrome/Brave. Canary/Dev/Beta builds are
+# distinct applications with their own names, so they must be listed explicitly: matching only the
+# stable name made them invisible (a Mac with Edge Canary was offered Opera instead).
+_CHANNELS = ("", " Beta", " Dev", " Canary", " Nightly")
+
+# (display name, macOS app folder base name, macOS executable base name) per browser family, in
+# order of preference. The executable inside the bundle carries the same name as the app.
+_MACOS_BROWSERS = (("Microsoft Edge", "Microsoft Edge"), ("Google Chrome", "Google Chrome"),
+                   ("Chromium", "Chromium"), ("Opera", "Opera"), ("Opera GX", "Opera GX"),
+                   ("Brave", "Brave Browser"), ("Vivaldi", "Vivaldi"), ("Arc", "Arc"))
+
+# (display name, relative path under a Windows install root) in order of preference. Channels live
+# in sibling folders ("Edge Beta", "Edge SxS" for Canary, "Chrome SxS" for Canary...).
+_WINDOWS_BROWSERS = (("Microsoft Edge", r"Microsoft\Edge\Application\msedge.exe"),
+                     ("Microsoft Edge Beta", r"Microsoft\Edge Beta\Application\msedge.exe"),
+                     ("Microsoft Edge Dev", r"Microsoft\Edge Dev\Application\msedge.exe"),
+                     ("Microsoft Edge Canary", r"Microsoft\Edge SxS\Application\msedge.exe"),
+                     ("Google Chrome", r"Google\Chrome\Application\chrome.exe"),
+                     ("Google Chrome Beta", r"Google\Chrome Beta\Application\chrome.exe"),
+                     ("Google Chrome Dev", r"Google\Chrome Dev\Application\chrome.exe"),
+                     ("Google Chrome Canary", r"Google\Chrome SxS\Application\chrome.exe"),
+                     ("Chromium", r"Chromium\Application\chrome.exe"),
+                     ("Opera", r"Programs\Opera\opera.exe"), ("Opera GX", r"Programs\Opera GX\opera.exe"),
+                     ("Brave", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                     ("Brave Beta", r"BraveSoftware\Brave-Browser-Beta\Application\brave.exe"),
+                     ("Brave Nightly", r"BraveSoftware\Brave-Browser-Nightly\Application\brave.exe"),
+                     ("Vivaldi", r"Vivaldi\Application\vivaldi.exe"))
+
+# (display name, absolute path) of the usual Linux installs, in order of preference.
+_LINUX_BROWSERS = (("Microsoft Edge", "/opt/microsoft/msedge/msedge"),
+                   ("Microsoft Edge Beta", "/opt/microsoft/msedge-beta/msedge"),
+                   ("Microsoft Edge Dev", "/opt/microsoft/msedge-dev/msedge"),
+                   ("Google Chrome", "/opt/google/chrome/chrome"),
+                   ("Google Chrome Beta", "/opt/google/chrome-beta/chrome"),
+                   ("Google Chrome Unstable", "/opt/google/chrome-unstable/chrome"),
+                   ("Brave", "/opt/brave.com/brave/brave"), ("Vivaldi", "/opt/vivaldi/vivaldi"))
 
 
-def _windows_candidates() -> list[Path]:
-    """Usual install locations on Windows, ordered by preference: Edge, Chrome, Chromium, Opera, others.
+def _windows_candidates() -> list[tuple[str, Path]]:
+    """Usual install locations on Windows as ``(name, path)``, ordered by preference.
 
     The browser is the outer loop on purpose: Edge lives in "Program Files (x86)" and must win
     over a Chrome found earlier in "Program Files".
     """
     roots = [os.environ.get(v) for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
-    suffixes = (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe",
-                r"Chromium\Application\chrome.exe", r"Programs\Opera\opera.exe", r"Programs\Opera GX\opera.exe",
-                r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Vivaldi\Application\vivaldi.exe")
-    return [Path(r) / suffix for suffix in suffixes for r in roots if r]
+    return [(name, Path(r) / suffix) for name, suffix in _WINDOWS_BROWSERS for r in roots if r]
 
 
-def _macos_candidates() -> list[Path]:
-    """Usual install locations on macOS."""
-    apps = ("Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Google Chrome.app/Contents/MacOS/Google Chrome",
-            "Chromium.app/Contents/MacOS/Chromium", "Opera.app/Contents/MacOS/Opera",
-            "Brave Browser.app/Contents/MacOS/Brave Browser", "Vivaldi.app/Contents/MacOS/Vivaldi")
-    return [Path("/Applications") / a for a in apps]
+def _macos_candidates() -> list[tuple[str, Path]]:
+    """Usual install locations on macOS as ``(name, path)``, system then per-user ``~/Applications``.
 
-
-def find_browser(override: str | None = None) -> Path | None:
-    """Return the path of a Chromium-based browser, or ``None`` if none is found.
-
-    ``override`` (or the ``JLCPCB_BROWSER`` environment variable) wins when it points to a
-    file, so a user with an unusual install can still use the tool. Otherwise the usual
-    install folders are tried, then the PATH.
+    Opera, Vivaldi and Arc have no release channel in the usual sense, so only the stable
+    name is probed for them; Edge, Chrome and Brave also get Beta/Dev/Canary/Nightly.
     """
-    forced = override or os.environ.get("JLCPCB_BROWSER")
-    if forced:
-        return Path(forced) if Path(forced).is_file() else None
+    found: list[tuple[str, Path]] = []
+    for name, base in _MACOS_BROWSERS:
+        channels = _CHANNELS if name in ("Microsoft Edge", "Google Chrome", "Brave", "Chromium") else ("",)
+        for channel in channels:
+            # Brave names its channels "Brave Browser Beta", Chromium has none: unknown ones simply
+            # do not exist on disk and are skipped by the is_file() filter in list_browsers().
+            app = f"{base}{channel}"
+            for root in (Path("/Applications"), Path.home() / "Applications"):
+                found.append((f"{name}{channel}", root / f"{app}.app" / "Contents" / "MacOS" / app))
+    return found
+
+
+def _linux_candidates() -> list[tuple[str, Path]]:
+    """Usual install locations on Linux as ``(name, path)``; the PATH lookup covers the rest."""
+    return [(name, Path(p)) for name, p in _LINUX_BROWSERS]
+
+
+def list_browsers() -> list[dict[str, str]]:
+    """Return every Chromium-based browser found on this machine, best default first.
+
+    Each entry is ``{"name": ..., "path": ...}``. Install folders are tried first, then the
+    PATH; a browser reachable through both is reported once (deduplicated on the resolved
+    path). ``JLCPCB_BROWSER`` is not included: it is an override, not a discovery result.
+    """
     if sys.platform == "win32":
         candidates = _windows_candidates()
     elif sys.platform == "darwin":
         candidates = _macos_candidates()
     else:
-        candidates = []
-    for path in candidates:
-        if path.is_file():
-            return path
-    for name in _PATH_NAMES:
-        found = shutil.which(name)
+        candidates = _linux_candidates()
+    candidates = [c for c in candidates if c[1].is_file()]
+    for name, exe in _PATH_NAMES:
+        found = shutil.which(exe)
         if found:
-            return Path(found)
-    return None
+            candidates.append((name, Path(found)))
+    seen: set[Path] = set()
+    result: list[dict[str, str]] = []
+    for name, path in candidates:
+        key = path.resolve()
+        if key not in seen:
+            seen.add(key)
+            result.append({"name": name, "path": str(path)})
+    return result
+
+
+def find_browser(override: str | None = None) -> Path | None:
+    """Return the path of a Chromium-based browser, or ``None`` if none is found.
+
+    ``override`` (or the ``JLCPCB_BROWSER`` environment variable) wins. It may be an
+    executable path or a browser name as reported by :func:`list_browsers` (case-insensitive,
+    e.g. ``"Microsoft Edge Canary"``). An override that matches nothing returns ``None``
+    instead of silently falling back, so the user never gets a browser they did not ask for.
+    Without override, the first entry of :func:`list_browsers` is used.
+    """
+    forced = override or os.environ.get("JLCPCB_BROWSER")
+    browsers = list_browsers()
+    if forced:
+        if Path(forced).is_file():
+            return Path(forced)
+        wanted = forced.strip().lower()
+        return next((Path(b["path"]) for b in browsers if b["name"].lower() == wanted), None)
+    return Path(browsers[0]["path"]) if browsers else None
 
 
 def default_profile_dir() -> Path:

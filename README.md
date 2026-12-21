@@ -8,6 +8,7 @@ assistant work with **your own JLCPCB account**:
   ("1k, 0603, >= 75 mW, in stock"), flagging parts you already own.
 * **`get_part`**, **`inventory_value`**, **`check_bom`** — lookup, replacement value, and "what must I buy" for a BOM.
 * **`download_datasheets`** — saves the PDF datasheet of LCSC codes into a folder.
+* **`list_browsers`** — lists the installed Chromium-based browsers so you can choose one.
 * **`launch_browser`** — starts the dedicated Edge/Chrome window the server needs, after your consent.
 
 Goal: faster prototyping — pick parts you already hold, and when you must buy,
@@ -44,8 +45,8 @@ website's own `fetch` calls inside the logged-in tab.
   --remote-debugging-port=9222 --user-data-dir="$env:TEMP\edge-jlc"
 ```
 
-Instead of typing this, ask the assistant to call **`launch_browser`**: it finds Edge, Chrome,
-Chromium or Brave, shows you the exact command, and starts it **only after you accept**. It
+Instead of typing this, ask the assistant to call **`launch_browser`**: it finds Edge (also Canary/Beta/Dev), Chrome,
+Chromium, Opera, Brave or Vivaldi (**`list_browsers`** shows them all so you can pick one), shows you the exact command, and starts it **only after you accept**. It
 always uses a dedicated profile (`%LOCALAPPDATA%\jlcpcb-account-mcp\browser-profile`, or
 `~/.local/share/...`), binds the port to `127.0.0.1`, leaves an already running browser alone
 and never closes one. Log in to jlcpcb.com once in the window that opens. Overrides:

@@ -107,7 +107,18 @@ class _Consent(BaseModel):
 
 
 @mcp.tool()
-async def launch_browser(ctx: Context, confirmed: bool = False) -> dict[str, Any]:
+def list_browsers() -> list[dict[str, str]]:
+    """List the Chromium-based browsers installed on this machine (Edge incl. Canary/Beta/Dev, Chrome, Brave...).
+
+    Each item has a ``name`` and a ``path``. Show the list to the user when several are
+    installed and let them choose, then pass the chosen ``name`` to ``launch_browser``. The
+    first item is the default that ``launch_browser`` uses when no browser is given.
+    """
+    return launcher.list_browsers()
+
+
+@mcp.tool()
+async def launch_browser(ctx: Context, confirmed: bool = False, browser: str | None = None) -> dict[str, Any]:
     """Start a Chromium browser (Edge, Chrome, Brave...) with the debugging port this server needs.
 
     Use it when another tool reports that the debugging port is unreachable. The user is
@@ -115,15 +126,17 @@ async def launch_browser(ctx: Context, confirmed: bool = False) -> dict[str, Any
     dedicated profile is used, so the user must log in to jlcpcb.com once in the window
     that opens. If the client cannot show the permission form, ask the user yourself in
     the chat, then call again with ``confirmed=True``. A browser already listening on the
-    port is left alone.
+    port is left alone. ``browser`` is a name or path from ``list_browsers``; when several
+    browsers are installed, call ``list_browsers`` and ask the user which one to use.
     """
     port = _client.port
     if await asyncio.to_thread(launcher.debug_port_answers, port):
         return {"status": "already_running", "port": port,
                 "note": "Something already answers on this port; log in to jlcpcb.com there."}
-    browser = launcher.find_browser()
+    browser = launcher.find_browser(browser)
     if browser is None:
-        return {"status": "no_browser", "note": "No Chromium-based browser found; set JLCPCB_BROWSER to its path."}
+        return {"status": "no_browser", "available": launcher.list_browsers(),
+                "note": "No matching Chromium-based browser; pick one from 'available' or set JLCPCB_BROWSER."}
     profile = launcher.default_profile_dir()
     command = launcher.build_command(browser, port, profile)
     if not confirmed:
