@@ -1,4 +1,8 @@
-"""MCP server entry point: exposes the read-only tools to an AI assistant."""
+"""MCP server entry point: exposes the tools to an AI assistant.
+
+Most tools only read. Those that change the account (parts cart, projects) or start a browser show the
+user what they will do and wait for an approval; none can order or pay.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
 
-from . import bom, cached, cart, catalog, datasheets, inventory, launcher
+from . import bom, cached, cart, catalog, datasheets, dfm, inventory, launcher, local_files, projects
 from .cache import Cache
 from .client import JlcClient
 
@@ -283,6 +287,239 @@ async def cart_from_bom(ctx: Context, bom_csv: str, boards: int = 1, only_missin
     wanted = await asyncio.to_thread(cart.bom_wanted, bom_csv, boards, owned, only_missing, spares, lookup)
     plan = await asyncio.to_thread(cart.plan_lines, lookup, wanted)
     return await _commit_cart(ctx, plan, confirmed)
+
+
+class _ProjectConsent(BaseModel):
+    """Form shown before a project is created or changed."""
+
+    apply_change: bool = False
+
+
+class _UploadConsent(BaseModel):
+    """Form shown before files leave the computer."""
+
+    send_these_files: bool = False
+
+
+class _DeleteConsent(BaseModel):
+    """Form shown before a deletion. Typing the name cannot be done by reflex, unlike ticking a box."""
+
+    type_the_project_name_to_delete_it: str = ""
+
+
+async def _ask(ctx: Context, message: str, form: type[BaseModel]) -> Any:
+    """Show ``form``. Returns its only value, ``False`` when declined, ``None`` when the client has no forms."""
+    try:
+        answer = await ctx.elicit(message, form)
+    except Exception:  # client without elicitation support
+        return None
+    if answer.action != "accept":
+        return False
+    return next(iter(answer.data.model_dump().values()))
+
+
+async def _approve_code(ctx: Context, plan: dict[str, Any], given: str | None, message: str,
+                        form: type[BaseModel], expected: Any) -> dict[str, Any] | None:
+    """Approval of an upload or a deletion. ``None`` = approved, otherwise the answer to return.
+
+    ``given`` is the code of a plan already shown by a client without forms. It is compared with the
+    present plan, so an approval is worth nothing for another file, project or content.
+    """
+    if given is not None:
+        if given == plan["confirmation_code"]:
+            return None
+        return {"status": "needs_confirmation", **plan,
+                "note": "The code does not match: the content is not the one that was shown. Show this plan again."}
+    answer = await _ask(ctx, message, form)
+    if answer is None:
+        return {"status": "needs_confirmation", **plan,
+                "note": "Show ALL of this plan to the user. Only after an explicit yes, call again with "
+                        "confirmation_code set to the code above."}
+    if answer is False or answer != expected:
+        return {"status": "declined", **{k: v for k, v in plan.items() if k != "confirmation_code"}}
+    return None
+
+
+@mcp.tool()
+async def list_projects(name_contains: str = "") -> list[dict[str, Any]]:
+    """List your JLCPCB projects, archived ones included: id, name, description, permission. Read-only.
+
+    The other project tools need the ``id``: a name is not enough, since two projects may share it.
+    """
+    return await asyncio.to_thread(projects.list_projects, _client, name_contains)
+
+
+@mcp.tool()
+async def project_details(project_id: str) -> dict[str, Any]:
+    """Show one project: files (Gerber with or without BOM and CPL, documents, 3D and CNC files) and parts. Read-only.
+
+    ``parts`` and ``other_parts`` are the lists "Bill of Materials" and "Component Placements" of the website.
+    """
+    return await asyncio.to_thread(projects.project_details, _client, project_id)
+
+
+@mcp.tool()
+async def create_project(ctx: Context, name: str, description: str = "", confirmed: bool = False) -> dict[str, Any]:
+    """Create a JLCPCB project (a folder for files; nothing is ordered). WRITES to your account.
+
+    The user approves the name first. If the client cannot show the form you get ``needs_confirmation``:
+    ask the user, then call again with ``confirmed=True``. A name already used is refused. When the
+    status is ``unknown``, do not call again: look with ``list_projects``.
+    """
+    plan = await asyncio.to_thread(projects.plan_create, _client, name, description)
+    return await _apply_change(ctx, plan, confirmed, f'Create the JLCPCB project "{plan["name"]}"?',
+                               projects.create_project)
+
+
+@mcp.tool()
+async def update_project(ctx: Context, project_id: str, name: str | None = None, description: str | None = None,
+                         archived: bool | None = None, confirmed: bool = False) -> dict[str, Any]:
+    """Rename a JLCPCB project, change its description, archive it or make it active. WRITES to your account.
+
+    Give only what must change; the rest is kept. The user approves the values before and after. Same
+    ``confirmed`` and ``unknown`` rules as ``create_project``.
+    """
+    plan = await asyncio.to_thread(projects.plan_update, _client, project_id, name, description, archived)
+    if not plan["changes"]:
+        return {"status": "nothing_to_change", **plan}
+    lines = "\n".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in plan["changes"].items())
+    return await _apply_change(ctx, plan, confirmed,
+                               f'Change the JLCPCB project "{plan["project"]["name"]}"?\n{lines}',
+                               projects.update_project)
+
+
+async def _apply_change(ctx: Context, plan: dict[str, Any], confirmed: bool, message: str, apply: Any) -> dict[str, Any]:
+    """Shared tail of the creation and of the update, which can both be undone: consent, then write."""
+    if not confirmed:
+        answer = await _ask(ctx, message, _ProjectConsent)
+        if answer is None:
+            return {"status": "needs_confirmation", **plan,
+                    "note": "Show this plan to the user, then call again with confirmed=True."}
+        if not answer:
+            return {"status": "declined", **plan}
+    return await asyncio.to_thread(apply, _client, plan)
+
+
+def _upload_message(plan: dict[str, Any]) -> str:
+    """Text of the upload form: every file with its size and content, and where it goes."""
+    lines = "\n".join(f"- {f['kind']}: {f['path']} ({f['size_bytes']} bytes)" + (f"\n  {f['detail']}" if f["detail"] else "")
+                      for f in plan["files"])
+    return (f'These files leave this computer for the servers of JLCPCB, project "{plan["project"]["name"]}" '
+            f"(id {plan['project']['id']}). Nothing is ordered.\n{lines}")
+
+
+@mcp.tool()
+async def upload_project_files(ctx: Context, project_id: str, gerber: str | None = None, bom: str | None = None,
+                               cpl: str | None = None, documents: list[str] | None = None,
+                               gerber_file_id: str | None = None,
+                               confirmation_code: str | None = None) -> dict[str, Any]:
+    """Send files of this computer to a JLCPCB project. WRITES to your account; never starts an order.
+
+    Give only files that the user has named, by full path. ``gerber``: .zip or .rar. ``bom`` and ``cpl``
+    (placement file): .csv, .xls or .xlsx, always together, with ``gerber`` or on a Gerber already in the
+    project (``gerber_file_id``, from ``project_details``). ``documents``: up to 10 .pdf, .xls, .xlsx,
+    .zip or .rar, also the way to store a BOM alone. 50 MiB and a 50-character name at most. For a
+    picture use ``set_project_image``.
+
+    The user approves the exact files first. If the client cannot show the form you get
+    ``needs_confirmation``: show the whole plan, then call again with its ``confirmation_code``.
+    ``partial`` or ``unknown``: do not send again, look with ``project_details``.
+    """
+    named = [(gerber, "gerber"), (bom, "bom"), (cpl, "cpl")] + [(d, "document") for d in documents or []]
+    files = await asyncio.to_thread(lambda: [local_files.read(path, kind) for path, kind in named if path])
+    one = {f.kind: f for f in files if f.kind != "document"}
+    plan = await asyncio.to_thread(projects.plan_upload, _client, project_id, one.get("gerber"), one.get("bom"),
+                                   one.get("cpl"), [f for f in files if f.kind == "document"], gerber_file_id)
+    stop = await _approve_code(ctx, plan, confirmation_code, _upload_message(plan), _UploadConsent, True)
+    return stop or await asyncio.to_thread(projects.upload_files, _client, plan, files)
+
+
+@mcp.tool()
+async def set_project_image(ctx: Context, project_id: str, image: str,
+                            confirmation_code: str | None = None) -> dict[str, Any]:
+    """Set the picture shown on the card of a JLCPCB project (.png or .jpg, 2 MiB at most, full path).
+
+    WRITES to your account and replaces the present picture. Same approval as ``upload_project_files``.
+    """
+    file = await asyncio.to_thread(local_files.read, image, "image")
+    plan = await asyncio.to_thread(projects.plan_image, _client, project_id, file)
+    message = _upload_message(plan)
+    if plan["project"]["has_image"]:
+        message += "\nThe present picture of the project is replaced."
+    stop = await _approve_code(ctx, plan, confirmation_code, message, _UploadConsent, True)
+    return stop or await asyncio.to_thread(projects.set_image, _client, plan, file)
+
+
+@mcp.tool()
+async def add_project_parts(ctx: Context, project_id: str, bom_csv: str = "", boards: int = 1,
+                            other_parts: list[dict[str, Any]] | None = None, confirmed: bool = False) -> dict[str, Any]:
+    """Fill the "Components" tab of a JLCPCB project. WRITES to your account; no cart, no order.
+
+    Attaching a BOM file with ``upload_project_files`` does not fill this tab. ``bom_csv``: CSV text with an LCSC column,
+    for the list "Bill of Materials"; quantities are multiplied by ``boards``. ``other_parts``: parts bought
+    elsewhere, for the list the website calls "Component Placements" (it holds no position); each is
+    ``{"name", "number", "manufacturer", "quantity", "note"}``, only ``name`` is needed. A part already listed is left as it is.
+    Same ``confirmed`` rule as ``create_project``. ``partial``: ``missing`` names the parts not seen afterwards.
+    """
+    if boards < 1:
+        raise ValueError("boards must be 1 or more")
+    need = {code: q * boards for code, q in bom.parse_bom_csv(bom_csv).items()} if bom_csv.strip() else {}
+    plan = await asyncio.to_thread(projects.plan_parts, _client, project_id, need, other_parts)
+    if not plan["parts"] and not plan["other_parts"]:
+        return {"status": "nothing_to_add", **plan}
+    lines = "\n".join([f"{q} x {code}" for code, q in plan["parts"].items()]
+                      + [f"{p['quantity']} x {p['name']} {p['number']}".rstrip() for p in plan["other_parts"]])
+    return await _apply_change(ctx, plan, confirmed,
+                               f'Add these parts to the lists of the JLCPCB project "{plan["project"]["name"]}"?\n{lines}',
+                               projects.add_parts)
+
+
+@mcp.tool()
+async def gerber_dfm_report(ctx: Context, project_id: str = "", gerber_file_id: str = "", record_id: str = "",
+                            save_to: str = "", confirmed: bool = False) -> dict[str, Any]:
+    """Check a Gerber file as JLCPCB reads it: layers recognised, board measured, and its DFM opinion. No order.
+
+    First call: ``project_id`` (and ``gerber_file_id`` from ``project_details`` when there are several). It COPIES the file
+    to jlcdfm.com, the analysis tool of JLCPCB, so it needs the user's agreement (same ``confirmed`` rule as
+    ``create_project``), and takes about a minute. Then use the ``record_id`` of the answer: it reads the same
+    analysis again without a new copy, also after ``pending``. ``save_to`` (existing folder, full path): saves the pictures
+    of both sides and all the places found.
+
+    Tell the user about ``layers.problems`` first: a file ignored or misread is worse than any remark. In ``findings``,
+    ``total`` is the real count and ``errors`` / ``warnings`` cover the 50 worst places of each layer (all of them if
+    ``levels_complete``). The rules are cautious: compare ``limits_mm`` with the design before changing it.
+    """
+    folder = Path(save_to).expanduser() if save_to else None
+    if folder and not (folder.is_absolute() and folder.is_dir()):
+        raise ValueError("save_to must be the full path of an existing folder")
+    if not record_id:
+        if not project_id:
+            raise ValueError("Give project_id, or the record_id of an earlier report")
+        plan = await asyncio.to_thread(dfm.plan, _client, project_id, gerber_file_id)
+        return await _apply_change(
+            ctx, plan, confirmed, f'Copy "{plan["gerber"]["name"]}" (project "{plan["project"]["name"]}") to jlcdfm.com, the '
+            "analysis tool of JLCPCB, to get its DFM report? Nothing is ordered.",
+            lambda client, chosen: dfm.analyse(client, chosen, folder))
+    return await asyncio.to_thread(dfm.read, _client, record_id, folder)
+
+
+@mcp.tool()
+async def delete_project(ctx: Context, project_id: str, confirmation_code: str | None = None) -> dict[str, Any]:
+    """Delete ONE JLCPCB project and its files FOR GOOD, by its id. It cannot be undone.
+
+    Use it only when the user asked to delete this very project; to put it aside, prefer
+    ``update_project(archived=True)``. The user sees the content and types the name. If the client
+    cannot show the form you get ``needs_confirmation``: show the name and ALL the files, and only after an
+    explicit yes call again with the ``confirmation_code``. An active project is archived first, as on
+    the website.
+    """
+    plan = await asyncio.to_thread(projects.plan_delete, _client, project_id)
+    name = plan["project"]["name"]
+    content = "\n".join(f"- {f['name']} ({f['type']})" for f in plan["files"]) or "- no file"
+    content += f"\n- {len(plan['parts'])} catalogue part(s) and {len(plan['other_parts'])} other part(s) in its lists"
+    message = (f'Delete the JLCPCB project "{name}" (id {project_id}) for good?\n{content}\n{plan["warning"]}')
+    stop = await _approve_code(ctx, plan, confirmation_code, message, _DeleteConsent, name)
+    return stop or await asyncio.to_thread(projects.delete_project, _client, plan)
 
 
 class _Consent(BaseModel):

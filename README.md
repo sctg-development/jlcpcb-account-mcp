@@ -1,6 +1,6 @@
 # jlcpcb-account-mcp
 
-A **read-only** [MCP](https://modelcontextprotocol.io) server that lets an AI
+An [MCP](https://modelcontextprotocol.io) server that lets an AI
 assistant work with **your own JLCPCB account**:
 
 * **`my_inventory`** — the parts you own in *My Inventory* (JLCPCB's official API only exposes the balance).
@@ -8,6 +8,9 @@ assistant work with **your own JLCPCB account**:
   ("1k, 0603, >= 75 mW, in stock"), flagging parts you already own.
 * **`get_part`**, **`inventory_value`**, **`check_bom`** — lookup, replacement value, and "what must I buy" for a BOM.
 * **`download_datasheets`** — saves the PDF datasheet of LCSC codes into a folder.
+* **`list_projects`**, **`project_details`**, **`create_project`**, **`update_project`**, **`delete_project`**,
+  **`upload_project_files`**, **`set_project_image`**, **`add_project_parts`** — manage your JLCPCB projects and their files (see [Projects](#projects)).
+* **`gerber_dfm_report`** — how JLCPCB reads your Gerber files, and its manufacturability (DFM) opinion (see [DFM report](#dfm-report)).
 * **`list_browsers`** — lists the installed Chromium-based browsers so you can choose one.
 * **`launch_browser`** — starts the dedicated Edge/Chrome window the server needs, after your consent.
 
@@ -19,12 +22,12 @@ buy from JLCPCB/LCSC with the stock, price and MOQ checked up front.
 * **Your own account only.** It acts as *you*, in *your* logged-in browser, on
   *your* data. It is not a scraper and must not be used to harvest the catalogue
   or to access anyone else's data.
-* **Read-only by construction.** A hard allow-list in
-  [`client.py`](src/jlcpcb_account_mcp/client.py) restricts calls to two
-  endpoints (inventory list, catalogue list). No cart, order or account-changing call exists.
+* **Closed list of calls.** Hard allow-lists in [`client.py`](src/jlcpcb_account_mcp/client.py) name every endpoint. Most
+  tools only read. Three groups change your account, each through its own door: the parts cart, the projects, and the copy of a file to jlcdfm.com. All show you
+  the exact change and wait for your approval. No checkout, order or payment call exists.
 * **Gentle.** Calls are serialised with >= 0.8 s between them; a typical question costs a handful of requests.
 * **No credentials handled.** The server never sees your password, cookies or tokens
-  (see below). Nothing is stored; there is no local copy of the catalogue.
+  (see below). What it reads is kept in a [local cache](#local-cache) on your computer.
 * **Unofficial.** It uses the same internal JSON endpoints as the jlcpcb.com web
   pages. They are undocumented and may change at any time (see
   [`docs/jlcpcb-internal-api.md`](docs/jlcpcb-internal-api.md)). This project is
@@ -107,6 +110,49 @@ answer from it (`source: "cache"`, `updated_at`). `refresh_cache` renews it glob
 `cart_from_bom` (or `add_to_cart` for explicit codes) builds your JLCPCB parts cart: it subtracts your
 inventory, applies the 0.01 USD spares rule, shows the exact list and **asks your approval** before
 writing. Nothing is ordered or paid. `view_cart` reads the whole cart and `saved_lists` your "My Saved Lists" (read-only). Adding is cumulative: check `view_cart` before re-running.
+
+## Projects
+
+A JLCPCB project is a folder for the files of a board. Creating one or sending files to it **orders nothing**.
+
+| Tool | Effect |
+|---|---|
+| `list_projects`, `project_details` | read the projects (archived ones too) and their files |
+| `create_project` | new project; a name already used is refused |
+| `update_project` | name, description, archive or make active |
+| `upload_project_files` | `gerber` (zip, rar), `bom` + `cpl` (csv, xls, xlsx), `documents` (pdf, xls, xlsx, zip, rar); 50 MiB each |
+| `add_project_parts` | fills the "Components" tab: catalogue parts from a BOM, and parts bought elsewhere |
+| `set_project_image` | picture of the project card (png, jpg; 2 MiB) |
+| `delete_project` | deletes **one** project and its files, for good |
+
+* JLCPCB takes a BOM and a placement file (CPL) together, on a Gerber file. A BOM alone can be stored as a document (not in csv).
+* **Files leave your computer** and cannot be called back. Give full paths; you see the names, the sizes and the content of the
+  archives before you accept.
+* A BOM and a CPL attached to a Gerber file show in the tab "Files" only. The tab "Components" is a separate list: use `add_project_parts`.
+  Its second table, "Component Placements", holds parts described by hand and no position.
+* To delete, you type the name of the project after seeing its files. If only the archive is needed, use `update_project`.
+* A lost answer is never sent again: the account is read, and the status `unknown` asks you to look before doing anything else.
+
+> These endpoints were read in the code of the website. Creation, archiving, picture,
+> uploads and part lists were proven on a real account; **deletion was not yet**: see
+> [section 6](docs/jlcpcb-internal-api.md) and `tools/live_projects_test.py`.
+
+## DFM report
+
+`gerber_dfm_report` takes a Gerber file already in a project and answers two questions before you order:
+
+1. **Was it read as intended?** Role, side and size of each layer, files that were ignored, board size, copper layers, holes and
+   slots. `layers.problems` is empty when nothing looks wrong.
+2. **What does the factory remark?** Each rule with its limits in mm, the number of errors and warnings, the real total
+   and the worst places. The coordinates are those of the Gerber file: in KiCad, change the sign of y.
+
+* It **copies the file to jlcdfm.com**, the analysis tool of JLCPCB, as the button of the website does: you are asked first. A
+  copy cannot be removed from here, so keep the `record_id` of the answer to read the report again.
+* It opens jlcdfm.com in a background tab, closed at the end. Allow about a minute.
+* `save_to` keeps the pictures of both sides as JLCPCB sees them, and the list of the places. JLCPCB gives 50 places at
+  most per rule and per layer.
+* It is an automatic opinion, with cautious limits. It covers the bare board, not the assembly (BOM and placement), and
+  does not replace the review of an order by JLCPCB.
 
 ## Caveats
 

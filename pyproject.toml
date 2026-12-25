@@ -1,7 +1,7 @@
 [project]
 name = "jlcpcb-account-mcp"
 version = "0.1.0"
-description = "Read-only MCP server exposing your own JLCPCB parts inventory and the JLCPCB catalogue (stock, price, MOQ) to an AI assistant."
+description = "MCP server exposing your own JLCPCB parts inventory, parts cart and projects, and the JLCPCB catalogue, to an AI assistant. It never orders."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Ronan Le Meillat" }]

@@ -126,6 +126,119 @@ UTC `updated_at`. Code: `cache.py` (storage), `cached.py` (policy).
   code no longer owned is deleted from the cache). `cache_status` shows counts and dates.
 * A search is only answered from the cache when its parameters are exactly those of a past search.
 
+## 6. Projects (read in the website's code, then tried on 2026-12-25)
+
+Page `https://jlcpcb.com/user-center/projects`. Base path: `/api/overseas-core-platform`.
+
+How sure is it? **Observed** = replayed on a real account. **Code** = read in the JavaScript of the website, never sent by
+this project. `tools/live_projects_test.py` is there to prove the "code" lines; update this section after a run.
+
+| Call | Body | Status |
+|---|---|---|
+| `POST /projectManage/listProjects` | JSON `{pageNum, pageSize: 20, projectStatus, projectName, sortField, descFlag}` | observed |
+| `POST /projectFile/projectFilePageList` | JSON `{pageNum, pageSize: 10, projectBizKey, fileName, bizFileType, sortField, descFlag}` | observed |
+| `POST /projectManage/projectDetailByBizId` | JSON `{projectBizKey}` | observed only with a wrong id: code 500. Not used |
+| `POST /projectManage/createProject` | JSON `{projectName, coverAccessId, projectPeriod, startTime, endTime, description}` | observed |
+| `POST /projectManage/modifyProject` | JSON: the same, plus `projectBizKey, ownerId, ownerName, pinFlag` | observed |
+| `POST /projectManage/updateProjectStatus` | JSON `{projectStatus, projectBizKey}`, or `{deletedFlag: true, projectBizKey}` which **deletes** | archive and reactivate: observed. Deletion: code |
+| `POST /fileOperation/getUploadFileUrl` | JSON `{fileType, fileMd5, fileName, fileSuffix, fileSize}` -> `{uploadUrl, fileIndexId}` | observed |
+| `PUT <uploadUrl>` | the bytes; headers `Content-MD5`, `Content-Type: application/octet-stream` | observed |
+| `POST /fileOperation/updateFileUploadSucceed` | form `fileIndexId` | observed |
+| `POST /fileOperation/checkOrReUploadBomCplFile` | form `fileIndexId, fileType, fileName, multiSheetCheckFlag` | observed |
+| `POST /projectFile/uploadProjectFile` | form `fileIndexId, projectFileType, projectBizKey`, and `projectFileBizKey` for a BOM or a CPL -> id of the file (text) | observed |
+| `GET /projectFile/noticeDFMAnalyze?projectFileBizKey=` | starts the analysis of a Gerber; `getDfmAnalyzeResult` only answers `true` when it is over. The opinion itself is in section 7 | observed |
+| `POST /componentParts/listComponentParts` | JSON `{projectBizKey}` -> a plain list, without pages | observed |
+| `POST /componentParts/batchAddComponentParts` | JSON `{projectBizKey, componentItems: [{componentCode, stockNumber}]}` | observed |
+| `POST /otherParts/listOtherParts` | JSON `{projectBizKey, pageNum, pageSize: 10, keyword}` | observed |
+| `POST /otherParts/addOtherParts` | JSON `{otherPartsBizKey, projectBizKey, customerId, partName, partNumber, img, manufacturer, requiredNumber, stockNumber, note, createTime, updateTime}` | observed, with an empty `customerId` |
+
+**Parts.** The tab "Components" is independent of the attached files. Its table "Bill of Materials" is the first list
+(LCSC codes), its table "Component Placements" is the second one (parts described by hand, **no position**). The website fills the first
+from an attached BOM only when the user selects lines in the result of the analysis. Quantities can be changed and lines removed on
+the website (`updateComponentParts`, `deleteComponentParts`, `updateOtherParts`, `deleteOtherParts`: code, not implemented).
+
+**Projects.** `projectStatus` is `IN_PROGRESS` or `ARCHIVED` (`COMPLETED` exists in the code, no page uses it, so such a project
+would not be listed). Fields of a row used by the website: `projectBizKey` (id), `projectName` (100 characters at
+most), `description` (200), `ownerId`, `ownerName`, `startTime`, `endTime`, `coverAccessId`, `projectPeriod`, `pinFlag`, `permission`
+(`ADMIN`, `EDITOR`, `VIEWER`). `modifyProject` replaces the whole form, so every field is sent back. The website ignores the
+answer of `createProject`: the id is read in the list. It offers the deletion only in the archived tab, hence "archive, then
+delete" here. Its own warning: "permanently remove all project data (files, team access) and cannot be undone".
+
+**Files.** Four tabs (`bizFileType`): `GERBER`, `OTHER_FILE`, `TDP_FILE` (3D printing), `CNC_FILE`. A BOM and a CPL are fields (`bomFile`,
+`cplFile`) of their Gerber file. The website sends both or neither.
+
+| `fileType` | Extensions | Size | Tool parameter |
+|---|---|---|---|
+| `GERBER` | zip, rar | 50 MB | `gerber` |
+| `BOM`, `CPL` | xls, xlsx, csv | 50 MB | `bom`, `cpl` |
+| `OTHER_FILE` | xls, xlsx, pdf, zip, rar | 50 MB | `documents` (10 at a time) |
+| `OTHER_FILE`, then `coverAccessId` of the project | jpg, jpeg, png | 2 MB | `set_project_image` |
+| `TDP_FILE`, `CNC_FILE` | 3D models, drawings | 100 MB | not implemented |
+
+File names: 50 characters at most. `fileMd5` and `Content-MD5` are the MD5 in **base64**. The check of a BOM or a CPL answers with
+code 4003 (several worksheets, only the first is read), 4004 (not parsed) or 4005 (extension and format differ). The
+website then lets the user go on with the first worksheet; this project stops, because parts could be lost in silence.
+
+**Sending the bytes.** The `PUT` leaves from the tab, like the website's, without cookies. The bytes reach the page in 3 MiB
+chunks over the DevTools socket, on one connection, and the page checks the total size. `DOM.setFileInputFiles` was rejected: it
+needs a file field added to the user's page, and the browser would read the file again later, perhaps changed since the
+approval. Measured on 2026-12-25 with a separate headless browser and a **local** server: 50 MiB in 16 s, bytes identical, no
+cookie sent, memory freed. The real storage was only tried with small files.
+
+**Real run of 2026-12-25**: project created, described, archived, made active again, picture set, then Gerber (0.8 MB), BOM
+and CPL in CSV attached and seen in the list. The storage host is accepted by `client.py` and the writes work
+without the `secretkey` header that the website adds.
+
+**Still unproven**: the deletion, a document in the "other files" tab, renaming on the real account, and the answers of a refused BOM or CPL.
+
+**Seen but deliberately NOT implemented**: members and invitations (`invite`, `addMembers`, `grantMembers`...), tasks, link with an
+order (`linkOrder`), deletion or renaming of a single file (`deleteProjectFileRecord`, `updateProjectFileRecord`).
+
+## 7. Analysis of a Gerber file (DFM), observed on 2026-12-25
+
+The Gerber viewer of a project has a button that opens JLCDFM, another site of JLCPCB (`https://jlcdfm.com`). The
+login passes from one site to the other at the first visit. A page of jlcpcb.com cannot call that site, so the calls
+of the second table leave from a tab opened on it.
+
+| Call on jlcpcb.com | Effect |
+|---|---|
+| `GET /api/overseas-pcb-order/v1/gerberView/copyToDfmByFileAccessId?fileAccessId=` | copies the file, returns the **record** id (text). `fileAccessId` is in the rows of `projectFilePageList`. Each call makes a new copy |
+| `GET /api/overseas-core-platform/gerberView/getParseStatus?dfmRecordKeyId=` | 1 = working, 2 = ready, 3 = unreadable |
+
+| Call on jlcdfm.com, base `/api/overseas-dfm-service` | Effect |
+|---|---|
+| `POST /pcbDfm/parseDfm?dfmRecordKeyId=` | no body; starts the analysis (button "DFM check") |
+| `GET /pcbDfm/getParseStatus?dfmRecordKeyId=` | same values. Finished in about 25 s for a 95 x 95 mm board |
+| `GET /pcbDfm/getDfmFile?dfmRecordKeyId=` | files of the record: `{fileType, fileAccessId, fileName}` |
+| `GET /file/downloadByFileAccessId?fileAccessId=` | content of one of them |
+
+| `fileType` | Content |
+|---|---|
+| `dfmGenber` (sic) | the archive as received |
+| `dfmPcbParseJson` | **the result**: a zip holding `dfm.json`, although it is named `.json` |
+| `dfmPcbTop`, `dfmPcbBottom` | pictures (PNG) of both sides |
+| `dfmWebjson` | drawing of each layer, for the viewer (not used) |
+
+**`dfm.json`.** `files`: each file with `type` (`SIGNAL`, `SOLDERMASK`, `SOLDERPASTE`, `SILKSCREEN`, `ROUT` = outline, `DRILL`), `side`,
+and `boundbox` in **inches**, absent when the file is empty. `check.board_base_info`: size, holes and smallest values, in inches. The
+thickness there is an assumption: a Gerber file does not hold it. `actions`: groups of rules (`categories`) and, per layer, the places
+found (`meas`) in **mils**. `cat_num` is the index of the rule.
+
+**Colours.** The result holds no level. With `range: [a, b, c]`, a value below `a` is red, below `b` orange, and the rest goes in
+the third column. A rule without range is orange, or red when its type contains `ERROR`. Computed this way, the numbers were
+equal to those of the page for every rule with remarks on one real board. No rule with decreasing limits had a remark, so that
+case is deduced and not proven.
+
+**Trap.** `dfmPcbParseJson` exists as soon as the file is copied, with the layers and the board but **no remark**, because no rule was
+run: read then, it looks like a perfect board. After `parseDfm` the status becomes 2 a moment before the new file replaces the old one.
+The only proof is `actions[].last_time`, which is 0 until the group of rules was run. The group `jlc_analysis_smt` stays at 0: it needs
+the assembly files.
+
+**Counts.** At most 50 places are listed per rule and per layer, the worst first. The page counts these only: it showed 50 where
+`truncate[].orig_num` said 763. The report gives both.
+
+**Not done**: the analysis of the assembly (`/smtDfm/...`, needs the BOM and the CPL on that site), and changing the rules.
+
 ## Recipe: "1k, 0603, >= 75 mW, in immediate stock"
 
 Implemented in `tools/query_resistor_example.js`:
