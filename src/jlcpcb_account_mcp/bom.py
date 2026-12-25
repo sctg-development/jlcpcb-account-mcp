@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from collections import defaultdict
+from decimal import ROUND_UP, Decimal
 from typing import Any, Callable
 
 from . import catalog
@@ -46,35 +47,36 @@ def parse_bom_csv(text: str) -> dict[str, int]:
     return dict(need)
 
 
-# JLCPCB bills at least 0.01 USD per order line (observed on the checkout page).
-# A line cheaper than that costs the same as 0.01 USD worth of parts, so the
-# spare parts are free: we buy as many as 0.01 USD pays for and keep them in stock.
-MIN_LINE_USD = 0.01
-# Upper bound of the top-up search, so a 0.0001 USD part does not yield 100 000 spares.
+# Each order line is billed in whole cents, rounded UP, so at least 0.01 USD. Proven on about a hundred real order lines:
+# 22 x 0.0201 = 0.4422 was billed 0.45 (docs/jlcpcb-internal-api.md, "Ordering rule"). The end of a cent already
+# paid is therefore free: we take the parts it buys and keep them in stock.
+CENT = Decimal("0.01")
+# Upper bound of the spares, so that a part at 0.00001 USD does not bring thousands of them.
 MAX_TOPUP_QTY = 1000
 
 
-def fill_minimum_line(prices: list[dict[str, Any]], needed: int, stock: int) -> tuple[int, float | None]:
-    """Return ``(qty, billed_cost_usd)`` for one order line, using the 0.01 USD minimum.
+def billed(quantity: int, unit_price: float) -> Decimal:
+    """Amount JLCPCB asks for one line. ``Decimal``: with floats, 100 x 0.0001 could exceed 0.01 and cost a cent more."""
+    return max((quantity * Decimal(str(unit_price))).quantize(CENT, ROUND_UP), CENT)
 
-    ``needed`` is the quantity required after applying the MOQ. If ``needed`` parts
-    cost less than ``MIN_LINE_USD`` the quantity is raised to the largest one that still
-    costs at most ``MIN_LINE_USD`` (price tiers are honoured, so the unit price may drop
-    while the quantity grows). The quantity is capped by the catalogue ``stock`` and by
-    ``MAX_TOPUP_QTY``; ``needed`` itself is never reduced. Returns ``(needed, None)`` when
-    the part has no price.
+
+def fill_minimum_line(prices: list[dict[str, Any]], needed: int, stock: int) -> tuple[int, float | None]:
+    """Return ``(qty, billed_cost_usd)``: the largest quantity that costs no more than ``needed`` parts.
+
+    ``needed`` is the quantity required after applying the MOQ, and is never reduced. The amount of its line is a
+    ceiling that is never passed, not even slightly: 0.0101 USD is billed 0.02. The price tier of each quantity is
+    used, so more parts can also be cheaper. Limited by the catalogue ``stock`` and by ``MAX_TOPUP_QTY`` spares.
+    Returns ``(needed, None)`` when the part has no price.
     """
     unit = catalog.price_at(prices, needed)
     if unit is None:
         return needed, None
-    qty = needed
-    if needed * unit < MIN_LINE_USD:
-        # Linear scan: tiers make the cost non-monotonic, so a closed form would be fragile.
-        for q in range(needed + 1, min(max(stock, needed), MAX_TOPUP_QTY) + 1):
-            if q * (catalog.price_at(prices, q) or unit) <= MIN_LINE_USD + 1e-9:
-                qty = q
-    cost = qty * (catalog.price_at(prices, qty) or unit)
-    return qty, round(max(cost, MIN_LINE_USD), 4)
+    ceiling = billed(needed, unit)
+    # Every quantity is tried: tiers make the cost go down in places, so a closed form would be fragile.
+    affordable = [q for q in range(needed + 1, min(stock, needed + MAX_TOPUP_QTY) + 1)
+                  if billed(q, catalog.price_at(prices, q) or unit) <= ceiling]
+    qty = max(affordable, default=needed)
+    return qty, float(billed(qty, catalog.price_at(prices, qty) or unit))
 
 
 def analyse_bom(client: catalog._Poster, need: dict[str, int], inventory: list[dict[str, Any]],
@@ -83,8 +85,8 @@ def analyse_bom(client: catalog._Poster, need: dict[str, int], inventory: list[d
     """For each BOM line report what you own, what is missing, and the cost to buy the gap.
 
     ``boards`` multiplies the per-board quantities. The purchase quantity is
-    raised to the catalogue MOQ, then topped up for free to the 0.01 USD minimum
-    line price (see ``fill_minimum_line``); ``spare_qty`` is the part of the
+    raised to the catalogue MOQ, then topped up for free to the end of the cent
+    billed (see ``fill_minimum_line``); ``spare_qty`` is the part of the
     purchase beyond what is missing. Cost uses the price tier of the final quantity.
     ``part_lookup`` replaces the live catalogue query (used to add the cache fallback).
     """
@@ -105,6 +107,8 @@ def analyse_bom(client: catalog._Poster, need: dict[str, int], inventory: list[d
             total += line["buy_cost_usd"] or 0.0
             if part["stock"] < qty:
                 line["warning"] = "catalogue stock lower than the quantity to buy"
+            if part.get("not_buyable"):  # said last: it matters more than the stock
+                line["warning"] = f"not sold any more ({part['not_buyable']}); alternative proposed: {part.get('alternative')}"
         elif missing:
             line["warning"] = "not found in the catalogue (withdrawn or Global Sourcing)"
         lines.append(line)

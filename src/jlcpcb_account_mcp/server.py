@@ -232,7 +232,10 @@ async def _commit_cart(ctx: Context, plan: dict[str, Any], confirmed: bool) -> d
         if not consent:
             return {"status": "declined", **plan}
     results = await asyncio.to_thread(cart.add_lines, _client, plan["lines"])
-    return {"status": "done", "results": results, "skipped": plan["skipped"],
+    # Said plainly: "done" over a refused request would let the user believe that the cart is ready.
+    added = [r["status"] == "added" for r in results]
+    status = "done" if all(added) else "partial" if any(added) else "failed"
+    return {"status": status, "results": results, "skipped": plan["skipped"],
             "cart": await asyncio.to_thread(cart.view_cart, _client)}
 
 
@@ -277,8 +280,9 @@ async def cart_from_bom(ctx: Context, bom_csv: str, boards: int = 1, only_missin
                         use_cache: str = "fallback") -> dict[str, Any]:
     """Create a parts cart from a BOM (CSV text with an LCSC column, e.g. a KiCad export).
 
-    only_missing: subtract what you already own in "My Inventory" (default). spares: top cheap
-    lines up to the 0.01 USD billing minimum, as ``check_bom`` does. Same consent flow and
+    only_missing: subtract what you already own in "My Inventory" (default). spares: take the
+    parts that do not change the price of a line (billed in whole cents), as ``check_bom`` does. For boards assembled by
+    JLCPCB prefer ``cart_from_project``, which counts the losses of its machines. Same consent flow and
     caveats as ``add_to_cart``: the user approves the exact list; nothing is ordered or paid.
     """
     inv = await asyncio.to_thread(cached.get_inventory, _client, _cache(), use_cache)
@@ -287,6 +291,35 @@ async def cart_from_bom(ctx: Context, bom_csv: str, boards: int = 1, only_missin
     wanted = await asyncio.to_thread(cart.bom_wanted, bom_csv, boards, owned, only_missing, spares, lookup)
     plan = await asyncio.to_thread(cart.plan_lines, lookup, wanted)
     return await _commit_cart(ctx, plan, confirmed)
+
+
+@mcp.tool()
+async def cart_from_project(ctx: Context, project_id: str, boards: int, gerber_file_id: str = "",
+                            confirmed: bool = False) -> dict[str, Any]:
+    """Fill the parts cart with what is MISSING to have ``boards`` boards of a project assembled by JLCPCB.
+
+    Reads the BOM attached to the Gerber file of the project (``gerber_file_id`` when there are several). The quantities are
+    those JLCPCB requires, losses of its machines included. Your stock and the present cart are subtracted, then each
+    line is filled with the spare parts that do not change its price (a line is billed in whole cents, rounded up).
+
+    Ask the user for the number of boards, do not guess it. Always live data, never the cache: an old stock would buy
+    too much. The plan gives ``lines`` (to buy), ``covered`` (enough in stock), ``skipped`` (JLCPCB is short, or
+    does not sell the part any more, with the ``alternative`` it proposes) and
+    ``unmatched`` (BOM lines without a part). Tell the user about the last two: the boards cannot be complete without them.
+    Same consent flow as ``add_to_cart``; nothing is ordered or paid. Then look at ``view_cart``.
+    """
+    if boards < 1:
+        raise ValueError("boards must be 1 or more")
+    gerber = (await asyncio.to_thread(dfm.plan, _client, project_id, gerber_file_id))["gerber"]
+    bill = await asyncio.to_thread(cart.project_need, _client, gerber["id"], boards)
+    if not bill["need"]:
+        raise ValueError("No matched BOM on this Gerber file: attach one with upload_project_files, or wait for its analysis")
+    owned = {i["code"]: i["quantity"] for i in await asyncio.to_thread(inventory.fetch_inventory, _client)}
+    waiting: dict[str, int] = {}
+    for line in (await asyncio.to_thread(cart.view_cart, _client))["lines"]:
+        waiting[line["code"]] = waiting.get(line["code"], 0) + line["quantity"]
+    plan = await asyncio.to_thread(cart.plan_project, bill["need"], owned, waiting, lambda code: catalog.get_part(_client, code))
+    return await _commit_cart(ctx, {"boards": boards, **plan, "unmatched": bill["unmatched"]}, confirmed)
 
 
 class _ProjectConsent(BaseModel):

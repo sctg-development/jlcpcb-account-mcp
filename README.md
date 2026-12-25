@@ -105,11 +105,22 @@ Each live answer is saved in a local SQLite cache with its date. If JLCPCB canno
 answer from it (`source: "cache"`, `updated_at`). `refresh_cache` renews it globally or for given codes,
 `cache_status` shows what it holds; `use_cache="only"` works fully offline. Folder: `JLCPCB_CACHE_DIR`.
 
-## Cart from a BOM
+## Cart from a project or a BOM
 
-`cart_from_bom` (or `add_to_cart` for explicit codes) builds your JLCPCB parts cart: it subtracts your
-inventory, applies the 0.01 USD spares rule, shows the exact list and **asks your approval** before
-writing. Nothing is ordered or paid. `view_cart` reads the whole cart and `saved_lists` your "My Saved Lists" (read-only). Adding is cumulative: check `view_cart` before re-running.
+| Tool | Quantities |
+|---|---|
+| `cart_from_project` | the BOM of a project, for a number of boards, **with the losses JLCPCB counts** for its assembly |
+| `cart_from_bom` | a BOM in CSV, without losses: for boards you assemble yourself |
+| `add_to_cart` | codes and quantities you give |
+
+* **What you own is not bought**: your inventory is subtracted. `cart_from_project` also subtracts the parts already in the cart, so
+  it can be run twice. The two others add to the cart: look at `view_cart` first.
+* **Free spare parts**: JLCPCB bills each line in whole cents, rounded up (at least 0.01 USD). The first two tools buy as many parts as
+  the same amount pays, and never pass it.
+* You see the exact list and **approve it** before anything is written. Nothing is ordered or paid.
+* An equivalent part under another LCSC code is not recognised as owned: compare values yourself, or change the BOM.
+
+`view_cart` reads the whole cart and `saved_lists` your "My Saved Lists" (read-only).
 
 ## Projects
 
@@ -134,7 +145,7 @@ A JLCPCB project is a folder for the files of a board. Creating one or sending f
 * A lost answer is never sent again: the account is read, and the status `unknown` asks you to look before doing anything else.
 
 > These endpoints were read in the code of the website. Creation, archiving, picture,
-> uploads and part lists were proven on a real account; **deletion was not yet**: see
+> uploads, part lists and deletion were proven on a real account: see
 > [section 6](docs/jlcpcb-internal-api.md) and `tools/live_projects_test.py`.
 
 ## DFM report

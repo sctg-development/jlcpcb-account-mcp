@@ -67,6 +67,10 @@ def to_part(row: dict[str, Any], channel: str = "stock") -> dict[str, Any]:
         "prices": [{"from": t["startNumber"], "to": None if t["endNumber"] < 0 else t["endNumber"],
                     "unit_price_usd": t["productPrice"]} for t in row.get("componentPrices") or []],
         "channel": channel,
+        # A withdrawn part keeps its stock and its prices in the catalogue, but the cart refuses it: only this text says so.
+        "not_buyable": row.get("noBuyReason") or None,
+        # Code proposed by JLCPCB instead. To be checked by a person: same model does not prove same variant.
+        "alternative": row.get("componentAlternativesCode") or None,
         # "file" = signed link on JLCPCB storage (preferred, expires), "lcsc" = public lcsc.com link.
         "datasheet": {"file": row.get("dataManualFileAccessIdUrl"), "lcsc": row.get("dataManualUrl"),
                       "official": row.get("dataManualOfficialLink") or None},

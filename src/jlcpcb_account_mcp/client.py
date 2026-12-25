@@ -47,7 +47,8 @@ _ORDER_PLATFORM = "/api/overseas-smt-component-order-platform/v1/overseasSmtComp
 CART_PAGE_PATH = _ORDER_PLATFORM + "querySmtComponentCartGoods"  # POST
 SAVED_LISTS_PATH = _ORDER_PLATFORM + "selectCustomerCollectList"  # GET: names of "My Saved Lists"
 SAVED_LIST_ITEMS_PATH = _ORDER_PLATFORM + "selectCollectList"  # POST: items of one or all lists
-CART_ADD_PATH = "/api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods"  # POST, writes!
+# POST, writes! The buttons of the website use this address. The former one, under overseas-pcb-order, now answers 403.
+CART_ADD_PATH = _ORDER_PLATFORM + "addSmtComponentGoods"
 
 # Projects (user-center/projects). Paths and bodies were read in the website's own code:
 # see docs/jlcpcb-internal-api.md, section 6, which says what is proven and what is not.
@@ -70,6 +71,9 @@ PROJECT_PARTS_ADD_PATH = _CORE + "/componentParts/batchAddComponentParts"
 OTHER_PARTS_PATH = _CORE + "/otherParts/listOtherParts"
 OTHER_PARTS_ADD_PATH = _CORE + "/otherParts/addOtherParts"
 
+# BOM attached to a Gerber file, as JLCPCB matched it, with the quantities it needs for a number of boards. GET.
+PROJECT_BOM_PATH = _CORE + "/projectFile/listSmtGoodsDetail"
+
 # Analysis of a Gerber file (docs, section 7). The first two are called on jlcpcb.com, the others on jlcdfm.com, a
 # second site of JLCPCB that shares the login. The copy is a GET that creates a record: it is treated as a write.
 DFM_ORIGIN = "https://jlcdfm.com/"
@@ -84,7 +88,7 @@ DFM_DOWNLOAD_PATH = _DFM + "/file/downloadByFileAccessId"
 # Read-only endpoints. Adding anything here must be a conscious decision.
 ALLOWED_PATHS = frozenset({INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH,
                            PROJECT_LIST_PATH, PROJECT_FILES_PATH, PROJECT_PARTS_PATH, OTHER_PARTS_PATH})
-GET_PATHS = frozenset({CART_QUERY_PATH, SAVED_LISTS_PATH})
+GET_PATHS = frozenset({CART_QUERY_PATH, SAVED_LISTS_PATH, PROJECT_BOM_PATH})
 # The only cart endpoint that changes your account (it adds lines; it never pays or orders).
 # It is reachable through ``JlcClient.write`` only, so no read helper can hit it by accident.
 WRITE_PATHS = frozenset({CART_ADD_PATH})
@@ -167,13 +171,13 @@ class JlcClient:
             raise ValueError(f"Endpoint not allowed (read-only allow-list): {path}")
         return self._call("POST", path, body)
 
-    def get(self, path: str) -> Any:
-        """GET one of the read-only ``GET_PATHS`` and return ``response["data"]``."""
+    def get(self, path: str, query: dict[str, Any] | None = None) -> Any:
+        """GET one of the read-only ``GET_PATHS``, with its ``query`` if it takes one; return ``response["data"]``."""
         if path not in GET_PATHS:
             raise ValueError(f"Endpoint not allowed for GET: {path}")
         # 100 is the API maximum ("pageSize cannot exceed 100"); the site itself asks for 5.
-        query = f"pageSize=100&_t={int(time.time() * 1000)}" if path == CART_QUERY_PATH else f"_t={int(time.time() * 1000)}"
-        return self._call("GET", f"{path}?{query}", None)
+        fixed = {"pageSize": 100} if path == CART_QUERY_PATH else {}
+        return self._call("GET", f"{path}?{urlencode({**fixed, **(query or {}), '_t': int(time.time() * 1000)})}", None)
 
     def write(self, path: str, body: dict[str, Any]) -> Any:
         """POST to a write endpoint (``WRITE_PATHS``). Callers must have the user's consent first."""
@@ -328,8 +332,9 @@ class JlcClient:
               % (json.dumps(options), fill, json.dumps(path)))
         payload = json.loads(self._throttled(js, tab))
         if payload.get("code") != 200:
-            raise JlcApiError(f"code={payload.get('code')} message={payload.get('msg') or payload.get('message')}",
-                              payload.get("code"))
+            # A refusal of the server itself (403, 404) has no ``code``: its ``status`` and ``error`` say what happened.
+            reason = payload.get("msg") or payload.get("message") or payload.get("error")
+            raise JlcApiError(f"code={payload.get('code') or payload.get('status')} message={reason}", payload.get("code"))
         data = payload.get("data")
         return {} if data is None else data
 

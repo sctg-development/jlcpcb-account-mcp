@@ -73,7 +73,10 @@ Chip Resistor - Surface Mount `componentTypeId 2980`.
 ## 4. Parts cart (observed 2026-12-21, captured with `tools/cdp_capture.py`)
 
 **Add** (writes to the account; the only write endpoint this project calls, never checkout):
-`POST /api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods`
+`POST /api/overseas-smt-component-order-platform/v1/overseasSmtComponentOrder/smtComponentShopCart/addSmtComponentGoods`
+
+Until 2026-12-21 the address was `/api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods`, with the same body. On
+2026-12-25 it answered 403, and the pages of the website call the new one.
 
 ```json
 {"goodsType":5,"turnBuy":false,
@@ -84,6 +87,8 @@ Chip Resistor - Surface Mount `componentTypeId 2980`.
   the part was found in (`stock`/`buy`/`post`); `presaleNumber` = quantity.
 * The array takes several lines; the code sends them 20 at a time.
 * Answer: `{"code":200,"data":"<token>"}`.
+* One part withdrawn from sale makes the whole request fail (code 500, "is no longer manufactured") and nothing is added. The
+  catalogue row says it beforehand: `noBuyReason`, with `componentAlternativesCode`, although `stockCount` may still be large.
 * **Adding is cumulative**: 1 in the cart + adding 208 gave 209 (the user then edited it by hand).
   Re-running a BOM therefore doubles the quantities: read `view_cart` first.
 
@@ -140,7 +145,7 @@ this project. `tools/live_projects_test.py` is there to prove the "code" lines; 
 | `POST /projectManage/projectDetailByBizId` | JSON `{projectBizKey}` | observed only with a wrong id: code 500. Not used |
 | `POST /projectManage/createProject` | JSON `{projectName, coverAccessId, projectPeriod, startTime, endTime, description}` | observed |
 | `POST /projectManage/modifyProject` | JSON: the same, plus `projectBizKey, ownerId, ownerName, pinFlag` | observed |
-| `POST /projectManage/updateProjectStatus` | JSON `{projectStatus, projectBizKey}`, or `{deletedFlag: true, projectBizKey}` which **deletes** | archive and reactivate: observed. Deletion: code |
+| `POST /projectManage/updateProjectStatus` | JSON `{projectStatus, projectBizKey}`, or `{deletedFlag: true, projectBizKey}` which **deletes** | archive, reactivate and delete: observed |
 | `POST /fileOperation/getUploadFileUrl` | JSON `{fileType, fileMd5, fileName, fileSuffix, fileSize}` -> `{uploadUrl, fileIndexId}` | observed |
 | `PUT <uploadUrl>` | the bytes; headers `Content-MD5`, `Content-Type: application/octet-stream` | observed |
 | `POST /fileOperation/updateFileUploadSucceed` | form `fileIndexId` | observed |
@@ -189,7 +194,10 @@ cookie sent, memory freed. The real storage was only tried with small files.
 and CPL in CSV attached and seen in the list. The storage host is accepted by `client.py` and the writes work
 without the `secretkey` header that the website adds.
 
-**Still unproven**: the deletion, a document in the "other files" tab, renaming on the real account, and the answers of a refused BOM or CPL.
+**Second run, same day**: that project deleted (archived first), then created again with its picture, files and part lists, through the
+MCP tools only. What was read afterwards was equal to the first project.
+
+**Still unproven**: a document in the "other files" tab, renaming on the real account, and the answers of a refused BOM or CPL.
 
 **Seen but deliberately NOT implemented**: members and invitations (`invite`, `addMembers`, `grantMembers`...), tasks, link with an
 order (`linkOrder`), deletion or renaming of a single file (`deleteProjectFileRecord`, `updateProjectFileRecord`).
@@ -261,16 +269,28 @@ Implemented in `tools/query_resistor_example.js`:
 Note: a part already in the user's inventory (section 1) should be preferred
 over any catalogue choice; cross-check `componentCode` before buying.
 
-## Ordering rule: 0.01 USD minimum per line
+## Ordering rule: each line is billed in whole cents, rounded up
 
-JLCPCB bills **at least 0.01 USD per order line**, whatever the part. A line of
-4 resistors at 0.002 USD costs 0.01 USD, exactly like 5 of them. So for cheap
-parts the spares are free and should always be bought (they go into
-"My Inventory" and cover the next project). `bom.fill_minimum_line` applies it:
-the quantity is raised to the largest one costing at most 0.01 USD (price tiers
-honoured, capped by catalogue stock and by `MAX_TOPUP_QTY`), and `check_bom`
-reports it as `spare_qty`. The MOQ still applies first. Lines above 0.01 USD
-are never changed.
+The unit prices have 4 decimals, but the amount of a line has 2 and is rounded **up**, so a line costs at least 0.01 USD.
+Checked on 2026-12-25 against about a hundred lines of real orders: the amount charged is `ceil(quantity x price)` to the
+cent for all of them, except in the "overseas shop", which adds a fee. For example 22 x 0.0201 = 0.4422 is billed 0.45.
+Ordinary rounding would explain little more than half of the amounts. The total of an order is the sum of its rounded lines.
+
+Consequences, applied by `bom.fill_minimum_line`:
+
+* Never go beyond the cent: 0.0101 USD costs 0.02.
+* The parts that fit in the cent already paid are free. This holds for each line, not only for those under 0.01 USD: 35 parts at
+  0.0015 are billed 0.06, which pays 40. The quantity is raised to the largest one with the same amount, price tiers included,
+  within the stock and `MAX_TOPUP_QTY` spares. `check_bom` calls them `spare_qty`.
+* The MOQ applies first.
+
+## Quantities for the assembly
+
+`GET /api/overseas-core-platform/projectFile/listSmtGoodsDetail?projectFileBizKey=&patchNum=<boards>` (observed) gives the BOM of a Gerber
+file as JLCPCB matched it. For each line of `componentInfoList`: `componentCode`, `topDesignators`, `bottomDesignators`, `selectStatus` (1 = ticked),
+and `totalNum`, the quantity JLCPCB needs, **losses of its machines included**: 110 for 95 capacitors 0603, 20 for 5 resistors 0603, but
+5 for 5 integrated circuits. `cart_from_project` buys `totalNum`, minus the stock, minus the cart. The history of the orders
+(`presaleOrder/selectPresaleOrderList`) was only read to establish the rule above: no tool reads it.
 
 ## Valuation
 
