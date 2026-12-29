@@ -1,8 +1,9 @@
-"""MCP server entry point: exposes the read-only tools to an AI assistant."""
+"""MCP server entry point: exposes the tools to an AI assistant."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -10,13 +11,19 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
 
-from . import bom, cached, cart, catalog, datasheets, inventory, launcher
+from . import bom, cached, cart, catalog, cnc, datasheets, dfm, inventory, launcher
 from .cache import Cache
 from .client import JlcClient
 
 mcp = FastMCP("jlcpcb-account")
 # One shared client: its lock serialises and throttles every call to JLCPCB.
 _client = JlcClient(port=int(os.environ.get("JLCPCB_CDP_PORT", "9222")))
+# Same browser, other sites: each client only knows the addresses of its own site.
+_cnc_client = JlcClient(port=_client.port, site=cnc.JLCCNC)
+_dfm_client = JlcClient(port=_client.port, site=dfm.JLCDFM)
+# Models sent to jlccnc.com since the start of the server, by the digest of their content: a second price for the
+# same file needs neither a new upload nor a new question to the user.
+_models: dict[str, dict[str, Any]] = {}
 _cache_instance: Cache | None = None
 
 def _cache() -> Cache:
@@ -283,6 +290,104 @@ async def cart_from_bom(ctx: Context, bom_csv: str, boards: int = 1, only_missin
     wanted = await asyncio.to_thread(cart.bom_wanted, bom_csv, boards, owned, only_missing, spares, lookup)
     plan = await asyncio.to_thread(cart.plan_lines, lookup, wanted)
     return await _commit_cart(ctx, plan, confirmed)
+
+
+class _UploadConsent(BaseModel):
+    """Form shown before a file leaves this computer."""
+
+    send_files: bool = False
+
+
+async def _ask_upload(ctx: Context, site: str, files: list[Path], confirmed: bool) -> dict[str, Any] | None:
+    """Ask the user before sending files to ``site``. ``None`` = go on; otherwise the answer to give back."""
+    if confirmed or not files:
+        return None
+    names = [str(f) for f in files]
+    try:
+        answer = await ctx.elicit(f"Send these files to {site}, with your account? Nothing is ordered or paid.\n"
+                                  + "\n".join(names), _UploadConsent)
+    except Exception:  # client without elicitation support
+        return {"status": "needs_confirmation", "site": site, "files": names,
+                "note": "These files would leave this computer. Ask the user, then call again with confirmed=True."}
+    if answer.action == "accept" and answer.data.send_files:
+        return None
+    return {"status": "declined", "site": site, "files": names}
+
+
+@mcp.tool()
+async def cnc_options(material: str | None = None) -> dict[str, Any]:
+    """What jlccnc.com can machine: materials with their tolerances, or the surface finishes of one ``material``.
+
+    Without ``material``: names, thickness limits, tolerances, appearance levels. With one (e.g. "Aluminum 6061"):
+    its finishes and their options, to build the ``finish`` of ``cnc_quote`` ("Anodizing / Black / Matte").
+    Read-only, sends nothing. Needs a tab of jlccnc.com, logged in, in the debugging browser.
+    """
+    offered = await asyncio.to_thread(cnc.materials, _cnc_client)
+    if material is None:
+        return {"materials": [{**m, "tolerances": list(m["tolerances"]), "appearances": list(m["appearances"])} for m in offered]}
+    chosen = next((m for m in offered if m["name"].lower() == material.strip().lower()), None)
+    if chosen is None:
+        raise ValueError(f"Unknown material {material!r}. Choices: {', '.join(m['name'] for m in offered)}")
+
+    def names(option: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Levels of options, without the identifiers. All the choices of a level lead to the same next level."""
+        found = []
+        while option:
+            found.append({"name": option["name"], "choices": [c["value"] for c in option["choices"]]})
+            option = option["choices"][0]["next"] if option["choices"] else None
+        return found
+
+    return {"material": chosen["name"], "finishes": [
+        {"name": f["name"], "remark": f["remark"], "options": names(f["options"])}
+        for f in await asyncio.to_thread(cnc.finishes, _cnc_client, chosen["id"])]}
+
+
+@mcp.tool()
+async def cnc_quote(ctx: Context, files: list[str], material: str = "Aluminum 6061", finish: str | None = None,
+                    quantity: int = 1, tolerance: str = "ISO 2768 medium", appearance: str = "Standard",
+                    country: str = "FR", confirmed: bool = False) -> dict[str, Any]:
+    """Price of CNC machined parts at jlccnc.com, from STEP files (one part in each file). Orders nothing.
+
+    The files are SENT to jlccnc.com with the user's account, so the user must approve first; if you get
+    ``needs_confirmation``, ask, then call again with ``confirmed=True``. A file already sent since the start of the
+    server is not sent again: other quantities, materials or finishes are then free of any question.
+    finish: "Anodizing / Black / Matte", see ``cnc_options``; None = as machined. country: two letters, for shipping.
+    Amounts are in USD, without VAT, customs duty nor shipping. ``automatic: false`` = no automatic price, a person
+    must look at the part. Threads, fits and masked areas are NOT priced: read ``notes`` and tell them to the user.
+    ``shipping`` is for this part alone: one parcel for several parts costs less than their sum.
+    """
+    paths = [Path(f).expanduser() for f in files]
+    digests = {p: hashlib.sha256(await asyncio.to_thread(p.read_bytes)).hexdigest() for p in paths}
+    refusal = await _ask_upload(ctx, "jlccnc.com", [p for p in paths if digests[p] not in _models], confirmed)
+    if refusal:
+        return refusal
+    quotes = []
+    for path in paths:
+        if digests[path] not in _models:
+            _models[digests[path]] = await asyncio.to_thread(cnc.upload_model, _cnc_client, path)
+        model = {**_models[digests[path]], "file": path.name}
+        price = await asyncio.to_thread(cnc.quote, _cnc_client, model, material, finish, quantity, tolerance, appearance, country)
+        quotes.append({**price, "size_mm": model["size_mm"], "thin_wall": model["thin_wall"], "assembly": model["assembly"]})
+    totals = [q["total_usd"] for q in quotes]
+    return {"status": "done", "quotes": quotes, "parts_total_usd": round(sum(totals), 2) if None not in totals else None}
+
+
+@mcp.tool()
+async def pcb_dfm_check(ctx: Context, archive: str, examples: int = 5, confirmed: bool = False) -> dict[str, Any]:
+    """Manufacturing check (DFM) of a circuit board by jlcdfm.com, from a zip of its Gerber and drill files.
+
+    The archive is SENT to jlcdfm.com with the user's account, so the user must approve first; if you get
+    ``needs_confirmation``, ask, then call again with ``confirmed=True``. Takes one to three minutes and opens a tab
+    in front of the debugging browser, because the site computes in the page; the tab is closed at the end.
+    Returns the rules with remarks (errors first), the worst value against the limits, and examples of places in mm.
+    An error is a rule of the site, not proof of a fault: compare it with the design, the site misreads some shapes.
+    ``url`` shows the same board in the browser.
+    """
+    path = Path(archive).expanduser()
+    refusal = await _ask_upload(ctx, "jlcdfm.com", [path], confirmed)
+    if refusal:
+        return refusal
+    return {"status": "done", **await asyncio.to_thread(dfm.check_gerber, _dfm_client, path, examples=examples)}
 
 
 class _Consent(BaseModel):

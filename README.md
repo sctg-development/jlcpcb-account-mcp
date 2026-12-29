@@ -1,13 +1,18 @@
 # jlcpcb-account-mcp
 
-A **read-only** [MCP](https://modelcontextprotocol.io) server that lets an AI
-assistant work with **your own JLCPCB account**:
+An [MCP](https://modelcontextprotocol.io) server that lets an AI
+assistant work with **your own JLCPCB account**. It never orders and never pays:
 
 * **`my_inventory`** — the parts you own in *My Inventory* (JLCPCB's official API only exposes the balance).
 * **`search_catalogue`** — catalogue search with stock, price tiers, MOQ and parametric filters
   ("1k, 0603, >= 75 mW, in stock"), flagging parts you already own.
 * **`get_part`**, **`inventory_value`**, **`check_bom`** — lookup, replacement value, and "what must I buy" for a BOM.
 * **`download_datasheets`** — saves the PDF datasheet of LCSC codes into a folder.
+* **`cnc_options`** — materials of [JLCCNC](https://jlccnc.com) and the finishes offered for each one.
+* **`cnc_quote`** — automatic price of machined parts from their STEP files: material, finish, tolerance, quantity
+  discounts, lead times and shipping. Nothing goes to the cart.
+* **`pcb_dfm_check`** — sends the Gerber archive of a board to [JLCDFM](https://jlcdfm.com) and returns the errors and
+  warnings of the manufacturer's own check, worst value first, in millimetres.
 * **`list_browsers`** — lists the installed Chromium-based browsers so you can choose one.
 * **`launch_browser`** — starts the dedicated Edge/Chrome window the server needs, after your consent.
 
@@ -19,9 +24,12 @@ buy from JLCPCB/LCSC with the stock, price and MOQ checked up front.
 * **Your own account only.** It acts as *you*, in *your* logged-in browser, on
   *your* data. It is not a scraper and must not be used to harvest the catalogue
   or to access anyone else's data.
-* **Read-only by construction.** A hard allow-list in
-  [`client.py`](src/jlcpcb_account_mcp/client.py) restricts calls to two
-  endpoints (inventory list, catalogue list). No cart, order or account-changing call exists.
+* **Closed list of endpoints.** Hard allow-lists in [`client.py`](src/jlcpcb_account_mcp/client.py),
+  [`cnc.py`](src/jlcpcb_account_mcp/cnc.py) and [`dfm.py`](src/jlcpcb_account_mcp/dfm.py) name every call that is possible.
+  The only one that changes your account is *add to cart* (parts), after your approval. No order or payment call exists.
+* **Files leave your computer only if you agree.** `cnc_quote` and `pcb_dfm_check` upload a drawing: the server shows
+  the file names and the destination, then waits for your approval. JLCPCB keeps uploads in the history of your
+  account: delete them there if they are confidential.
 * **Gentle.** Calls are serialised with >= 0.8 s between them; a typical question costs a handful of requests.
 * **No credentials handled.** The server never sees your password, cookies or tokens
   (see below). Nothing is stored; there is no local copy of the catalogue.
@@ -107,6 +115,18 @@ answer from it (`source: "cache"`, `updated_at`). `refresh_cache` renews it glob
 `cart_from_bom` (or `add_to_cart` for explicit codes) builds your JLCPCB parts cart: it subtracts your
 inventory, applies the 0.01 USD spares rule, shows the exact list and **asks your approval** before
 writing. Nothing is ordered or paid. `view_cart` reads the whole cart and `saved_lists` your "My Saved Lists" (read-only). Adding is cumulative: check `view_cart` before re-running.
+
+## Machined parts and board check
+
+Both sites use the login of jlcpcb.com. Open <https://jlccnc.com> and <https://jlcdfm.com> once in the dedicated browser and
+check that you are logged in; `pcb_dfm_check` then opens its own tab.
+
+* **A CNC price is not an offer.** JLCCNC reviews every order by hand. The automatic price excludes VAT, duty and shipping
+  (`cnc_quote` gives the shipping cost separately, for a country you choose).
+* **Threads are not priced.** They need a 2D drawing (PDF, DWG or DXF) and a manual quote. Model the tapping drill in the STEP file.
+* Automatic quotes stop above 20 pieces: `automatic: false` and no total means "ask the site", not "free".
+* **The board check runs inside the page**, with the tab in front: leave the window visible for the minute it takes.
+  Its rules are those of assembly in series; a warning about hand-soldered parts can be harmless.
 
 ## Caveats
 

@@ -126,6 +126,41 @@ UTC `updated_at`. Code: `cache.py` (storage), `cached.py` (policy).
   code no longer owned is deleted from the cache). `cache_status` shows counts and dates.
 * A search is only answered from the cache when its parameters are exactly those of a past search.
 
+## 6. JLCCNC, machined parts (observed 2026-12-29)
+
+Origin `https://jlccnc.com`, prefix `/api/overseas3dpOrderPlatform/`. Same cookies and same `{code, message, data}` envelope.
+The site sends extra headers (`X-XSRF-TOKEN`, `secretkey`); a plain same-origin `fetch` works without them.
+
+| Call | Use |
+|---|---|
+| GET `cncMaterial/listCncMaterial` | Material categories and grades, each with its `materialAccessId` |
+| GET `craftOption/listCraftOptionByMaterialAccessId?materialAccessId=&businessType=8` | Finishes of a grade: a tree (type, colour, gloss), plus tolerance and roughness choices |
+| POST multipart `file/uploadDrawFile`, field `files` | Sends a STEP file, returns its id |
+| POST `file/analysisFile`, body `[id]` | Starts the measurement of the part |
+| POST `file/pollAnalysisFileResult`, body `[id]` | Ask again until `parseStatus` is 2; gives size, volume and warnings |
+| POST `cncCart/calculateBatchGoodsInfoForFront` | Price per quantity, split in fees, and lead times. Despite `cncCart` in its name it writes nothing |
+| POST `cncCart/calculateShippingCost` | Carriers and costs for a country, a weight and an amount |
+
+* Above 20 pieces, or with threads ("Yes"), there is no automatic price: a person of JLCCNC sets it.
+* Lead times are in hours in the answer, and some are relative to the standard one.
+* `cncCart/addCart` exists. It is deliberately absent from the allow-list.
+
+## 7. JLCDFM, board check (observed 2026-12-29)
+
+Origin `https://jlcdfm.com`, prefix `/api/overseas-dfm-service/`.
+
+| Call | Use |
+|---|---|
+| POST multipart `pcbDfm/uploadGerber`, field `gerberFile` | Sends the archive, returns a record id |
+| GET `pcbDfm/getParseStatus?dfmRecordKeyId=` | 1 running, 2 ready |
+| Page `/viewer?pcbUploadFileId=<record id>` | Shows the board |
+
+* **The server does not compute the check.** The page does, after a click on "DFM check". So `dfm.py` opens the
+  page, clicks and reads the result from the state of the React component. This is the most fragile part of the project: if
+  it breaks, look first at the name of the button and at the shape of that state.
+* The browser slows a hidden tab until the check never ends. The tab is therefore brought to the front.
+* The result is in **mil**; `dfm.py` converts to millimetres. The counts were compared with those of the page: equal.
+
 ## Recipe: "1k, 0603, >= 75 mW, in immediate stock"
 
 Implemented in `tools/query_resistor_example.js`:

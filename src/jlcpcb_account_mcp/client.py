@@ -10,6 +10,9 @@ Safety rails (visible on purpose, so JLCPCB or anyone else can audit them):
 
 * Only the read-only endpoints listed in ``ALLOWED_PATHS`` (plus the cart listing) can be called,
   and a single write endpoint (add to cart) exists, reachable only through ``write``.
+* Each site of the JLC family has its own allow-list, a ``Site``: a client made for one site cannot call another.
+* A file leaves this computer through ``upload`` only, towards the paths of ``Site.upload``. The callers ask the
+  user first.
 * Calls are serialised and throttled (``min_interval`` seconds apart).
 """
 
@@ -19,7 +22,12 @@ import json
 import threading
 import time
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from websockets.sync.client import connect
 
@@ -45,6 +53,23 @@ GET_PATHS = frozenset({CART_QUERY_PATH, SAVED_LISTS_PATH})
 WRITE_PATHS = frozenset({CART_ADD_PATH})
 
 
+@dataclass(frozen=True)
+class Site:
+    """One website and everything this project may ask from it. A path that is absent is refused.
+
+    ``post`` and ``get`` change nothing on the account; ``upload`` sends one file.
+    """
+
+    origin: str
+    post: frozenset[str] = frozenset()
+    get: frozenset[str] = frozenset()
+    write: frozenset[str] = frozenset()
+    upload: frozenset[str] = frozenset()
+
+
+JLCPCB = Site(BASE_ORIGIN, post=ALLOWED_PATHS, get=GET_PATHS, write=WRITE_PATHS)
+
+
 class JlcError(RuntimeError):
     """Base class for errors raised by this package."""
 
@@ -57,55 +82,129 @@ class JlcApiError(JlcError):
     """JLCPCB answered with a non-200 ``code`` (e.g. 101 = server error)."""
 
 
-class JlcClient:
-    """Calls JLCPCB's internal JSON API from inside a logged-in browser tab."""
+class _Session:
+    """DevTools connection to one tab. Commands are sent one at a time, each waits for its answer."""
 
-    def __init__(self, port: int = 9222, min_interval: float = 0.8) -> None:
+    def __init__(self, ws: Any) -> None:
+        self._ws = ws
+        self._last = 0
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 60) -> dict[str, Any]:
+        """Send one DevTools command and return its ``result``. Events that arrive meanwhile are dropped."""
+        self._last += 1
+        self._ws.send(json.dumps({"id": self._last, "method": method, "params": params or {}}))
+        while True:
+            message = json.loads(self._ws.recv(timeout=timeout))
+            if message.get("id") == self._last:
+                break
+        if "error" in message:
+            raise JlcError(f"{method}: {message['error'].get('message')}")
+        result = message.get("result", {})
+        if "exceptionDetails" in result:
+            raise JlcError(result["exceptionDetails"].get("exception", {}).get("description", "JS error"))
+        return result
+
+    def evaluate(self, expression: str, timeout: float = 60) -> Any:
+        """Run a JavaScript expression in the tab, wait for its promise, return its value."""
+        return self.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True},
+                         timeout)["result"].get("value")
+
+
+class JlcClient:
+    """Calls the internal JSON API of one site from inside a logged-in browser tab of that site."""
+
+    def __init__(self, port: int = 9222, min_interval: float = 0.8, site: Site = JLCPCB) -> None:
         self.port = port
         self.min_interval = min_interval
+        self.site = site
         self._lock = threading.Lock()
         self._last_call = 0.0
 
-    def _tab_ws_url(self) -> str:
-        """Return the WebSocket URL of the first open jlcpcb.com tab."""
+    def _browser(self, path: str, method: str = "GET") -> Any:
+        """Ask the browser itself, not a tab: list, open or close tabs."""
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/json/{path}", method=method)
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=5) as r:
-                tabs = json.loads(r.read().decode("utf-8"))
+            with urllib.request.urlopen(request, timeout=10) as r:
+                text = r.read().decode("utf-8")
         except OSError as exc:
             raise NoJlcTab(
                 f"Cannot reach the browser debugging port {self.port}. Start Edge/Chrome with "
                 f"--remote-debugging-port={self.port} and a dedicated --user-data-dir."
             ) from exc
-        for tab in tabs:
-            if tab.get("type") == "page" and tab.get("url", "").startswith(BASE_ORIGIN):
-                return tab["webSocketDebuggerUrl"]
-        raise NoJlcTab("Open https://jlcpcb.com in the debugging browser and log in, then retry.")
+        return json.loads(text) if text[:1] in "[{" else text
 
-    def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    def _tab_ws_url(self) -> str:
+        """Return the WebSocket URL of the first open tab of the site."""
+        for tab in self._browser("list"):
+            if tab.get("type") == "page" and tab.get("url", "").startswith(self.site.origin):
+                return tab["webSocketDebuggerUrl"]
+        raise NoJlcTab(f"Open {self.site.origin} in the debugging browser and log in, then retry.")
+
+    @contextmanager
+    def new_tab(self, path: str) -> Iterator[_Session]:
+        """Open a page of the site in a tab of its own, in front, and close it at the end.
+
+        For the few answers that only exist once the page has computed them. In front, because a browser stops the
+        drawing loop of a hidden tab, and a page that computes in this loop then never ends.
+        """
+        tab = self._browser("new?" + quote(self.site.origin + path.lstrip("/"), safe=":/?&="), "PUT")
+        try:
+            with connect(tab["webSocketDebuggerUrl"], max_size=None, open_timeout=5) as ws:
+                session = _Session(ws)
+                session.call("Page.bringToFront")
+                session.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+                yield session
+        finally:
+            self._browser(f"close/{tab['id']}")
+
+    def post(self, path: str, body: Any) -> Any:
         """POST ``body`` as JSON to a read-only ``path`` and return ``response["data"]``.
 
         Raises ``ValueError`` for a path outside the allow-list, ``NoJlcTab`` when
         the browser is not ready and ``JlcApiError`` for an API-level failure.
         """
-        if path not in ALLOWED_PATHS:
+        if path not in self.site.post:
             raise ValueError(f"Endpoint not allowed (read-only allow-list): {path}")
         return self._call("POST", path, body)
 
-    def get(self, path: str) -> Any:
-        """GET one of the read-only ``GET_PATHS`` and return ``response["data"]``."""
-        if path not in GET_PATHS:
+    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        """GET one of the read-only paths of the site and return ``response["data"]``."""
+        if path not in self.site.get:
             raise ValueError(f"Endpoint not allowed for GET: {path}")
         # 100 is the API maximum ("pageSize cannot exceed 100"); the site itself asks for 5.
-        query = f"pageSize=100&_t={int(time.time() * 1000)}" if path == CART_QUERY_PATH else f"_t={int(time.time() * 1000)}"
+        paged = {"pageSize": 100} if path == CART_QUERY_PATH else {}
+        query = urlencode({**paged, **(params or {}), "_t": int(time.time() * 1000)})
         return self._call("GET", f"{path}?{query}", None)
 
     def write(self, path: str, body: dict[str, Any]) -> Any:
-        """POST to a write endpoint (``WRITE_PATHS``). Callers must have the user's consent first."""
-        if path not in WRITE_PATHS:
+        """POST to a write endpoint. Callers must have the user's consent first."""
+        if path not in self.site.write:
             raise ValueError(f"Endpoint not allowed (write allow-list): {path}")
         return self._call("POST", path, body)
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None) -> Any:
+    def upload(self, path: str, field: str, file: Path) -> Any:
+        """Send one local file to an upload endpoint and return ``response["data"]``.
+
+        The file leaves this computer: callers must have the user's consent first. The browser reads it from the
+        disk by itself, so it must run on the same computer as this server.
+        """
+        if path not in self.site.upload:
+            raise ValueError(f"Endpoint not allowed (upload allow-list): {path}")
+        send = ("async function(path, field){const form=new FormData();form.append(field,this.files[0]);"
+                "const r=await fetch(path,{method:'POST',credentials:'include',body:form});return await r.text();}")
+
+        def run(session: _Session) -> str:
+            # An input that is not in the page: the page and its own upload form see nothing.
+            box = session.call("Runtime.evaluate", {
+                "expression": "Object.assign(document.createElement('input'),{type:'file'})"})["result"]["objectId"]
+            session.call("DOM.setFileInputFiles", {"files": [str(file.resolve(strict=True))], "objectId": box})
+            return session.call("Runtime.callFunctionOn", {
+                "functionDeclaration": send, "objectId": box, "arguments": [{"value": path}, {"value": field}],
+                "awaitPromise": True, "returnByValue": True}, timeout=300)["result"]["value"]
+
+        return self._unwrap(self._in_tab(run))
+
+    def _call(self, method: str, path: str, body: Any) -> Any:
         """Run one same-origin ``fetch`` in the tab, serialised and throttled, and unwrap ``data``."""
         # ensure_ascii escapes non-ASCII (e.g. the ohm sign) so the JS literal is safe.
         options = {"method": method, "credentials": "include"}
@@ -113,31 +212,28 @@ class JlcClient:
             options.update(headers={"content-type": "application/json"}, body=json.dumps(body))
         js = ("(async()=>{const r=await fetch(%s,%s);return await r.text();})()"
               % (json.dumps(path), json.dumps(options)))
+        return self._unwrap(self._in_tab(lambda session: session.evaluate(js)))
+
+    def _in_tab(self, action: Any) -> Any:
+        """Run ``action(session)`` in the tab of the site, one at a time and not faster than ``min_interval``."""
         with self._lock:  # serialise + throttle: be gentle with JLCPCB's servers
             wait = self.min_interval - (time.monotonic() - self._last_call)
             if wait > 0:
                 time.sleep(wait)
             try:
-                text = self._evaluate(js)
+                with connect(self._tab_ws_url(), max_size=None, open_timeout=5) as ws:
+                    return action(_Session(ws))
             finally:
                 self._last_call = time.monotonic()
-        payload = json.loads(text)
+
+    @staticmethod
+    def _unwrap(text: str) -> Any:
+        """Return ``data`` of an answer of the API, or raise what it reports."""
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:  # an HTML page: maintenance, or the session is over
+            raise JlcApiError("The site did not answer with JSON. Log in again in the browser, then retry.") from exc
         if payload.get("code") != 200:
             raise JlcApiError(f"code={payload.get('code')} message={payload.get('msg') or payload.get('message')}")
         data = payload.get("data")
         return {} if data is None else data
-
-    def _evaluate(self, expression: str) -> str:
-        """Run ``expression`` (an async JS expression) in the tab and return its string value."""
-        request = {"id": 1, "method": "Runtime.evaluate",
-                   "params": {"expression": expression, "awaitPromise": True, "returnByValue": True}}
-        with connect(self._tab_ws_url(), max_size=None, open_timeout=5) as ws:
-            ws.send(json.dumps(request))
-            while True:
-                message = json.loads(ws.recv(timeout=60))
-                if message.get("id") == 1:
-                    break
-        result = message.get("result", {})
-        if "exceptionDetails" in result:
-            raise JlcError(result["exceptionDetails"].get("exception", {}).get("description", "JS error"))
-        return result["result"]["value"]
