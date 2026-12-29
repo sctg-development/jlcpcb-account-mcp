@@ -2,7 +2,8 @@
 
 This project reads the user's JLCPCB parts inventory and the JLCPCB parts
 catalogue (price, MOQ, stock) through the **internal, undocumented** JSON API
-used by jlcpcb.com. JLCPCB's official API only exposes the account balance.
+used by jlcpcb.com. It also asks JLCCNC for prices of machined parts and JLCDFM for a
+manufacturing check of a board. JLCPCB's official API only exposes the account balance.
 
 | Document | Content |
 |---|---|
@@ -28,7 +29,9 @@ Language: English (project convention).
 
 | Module | Role |
 |---|---|
-| `client.py` | CDP client; read allow-list + the single write endpoint (add to cart) reachable only via `write` |
+| `client.py` | CDP client. A `Site` names an origin and its allowed endpoints, one list per kind of call (`post`, `get`, `write`, `upload`). Add to cart is the only `write` |
+| `cnc.py` | JLCCNC: materials, finishes, upload of a STEP file, quote. No cart endpoint in its `Site`, on purpose |
+| `dfm.py` | JLCDFM: upload of a Gerber archive, run of the check in the page, summary in millimetres |
 | `cache.py` / `cached.py` | SQLite cache and the live-first / cache-fallback policy (see API doc, section 5) |
 | `cart.py` | View the cart (paged), read saved lists, plan and add lines (also from a BOM) |
 | `catalog.py`, `inventory.py`, `bom.py`, `datasheets.py`, `launcher.py`, `server.py` | Search, inventory, BOM analysis, datasheets, browser start, MCP tools |
@@ -39,6 +42,8 @@ Language: English (project convention).
   **dedicated profile** (`--user-data-dir`) so only the jlcpcb session is exposed.
   Close it when finished: any local process can drive it while it is open.
 * Scripts never persist request headers, cookies or tokens.
-* All calls are throttled (800 ms between requests) and read-only, except **add to cart**, which the
+* All calls are throttled (800 ms between requests) and read-only, except the uploads below and **add to cart**, which the
   user must approve (exact list shown) each time; nothing is ever ordered or paid by this project.
+* **Uploads** (`cnc_quote`, `pcb_dfm_check`) publish a design to a third party. The user approves file names and destination
+  each time. The rule lives in `server.py` (`_ask_upload`): a new tool that uploads must use it.
 * The cache holds your inventory in clear text on disk (same sensitivity as `data/`).

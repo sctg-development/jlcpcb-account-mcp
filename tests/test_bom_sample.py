@@ -1,4 +1,7 @@
-"""Parses the real KiCad BOM export kept in tests/sample.csv (a quoted CSV with 11 columns)."""
+"""Parses tests/sample.csv: an invented board, in the exact format of a KiCad BOM export (a quoted CSV with 11 columns).
+
+The board does not exist. This repository is public: never put the BOM of a real product here.
+"""
 from pathlib import Path
 
 from jlcpcb_account_mcp import bom
@@ -6,8 +9,7 @@ from jlcpcb_account_mcp import bom
 SAMPLE = Path(__file__).with_name("sample.csv")
 
 
-def test_real_kicad_bom_is_parsed_by_lcsc_column():
+def test_kicad_bom_is_parsed_by_lcsc_column():
+    """Lines without a code, or with two codes in one cell, are left out: no single part can be chosen for them."""
     need = bom.parse_bom_csv(SAMPLE.read_text(encoding="utf-8"))
-    assert len(need) == 34
-    # The Qty column wins over counting designators; these two lines are known from the file.
-    assert need["C9196"] == 2 and need["C49678"] == 17
+    assert need == {"C49678": 6, "C1710": 2, "C28323": 1, "C17414": 4, "C17477": 1, "C17673": 2}
