@@ -456,17 +456,17 @@ async def pcb_quote(ctx: Context, gerbers: str, bom: str | None = None, placemen
 
 
 @mcp.tool()
-async def check_placement(ctx: Context, board: str, bom: str, placement: str, gerbers: str | None = None,
-                          confirmed: bool = False) -> dict[str, Any]:
+async def check_placement(board: str, bom: str, placement: str) -> dict[str, Any]:
     """Is each part of an assembly turned the right way for JLCPCB? Run it on every board before an order.
 
     ``board``: the .kicad_pcb file, read on this computer and never sent. ``bom`` and ``placement``: the CSV files of the order.
     KiCad and the catalogue do not give the angle zero to the same position, so a file that is right in KiCad can turn a chip.
     The pads of the catalogue are laid on those of the board and compared, number by number.
-    The pads of a part are learnt during a quote, then kept. When some are ``unknown``, give ``gerbers`` as well: the
-    three files of the order are then SENT to jlcpcb.com, with the user's approval as in ``pcb_quote``.
+    The pads of new parts are first learnt from the site, about a minute for 80 parts, then kept. Only their LCSC codes are
+    sent, on an empty board: none of the three files leaves the computer. ``unknown`` = out of stock, or not known by the site.
 
     ``corrections`` = degrees to add for each LCSC code: put them in the script that makes the file, not by hand in it.
+    ``moves`` = mm to add to X and Y for a part at 0 degrees: KiCad counts parts with wires from lead 1, the site from the middle.
     ``look`` needs a person: the leads fit but the numbers do not prove the direction (LED, diode), or the pads or the holes
     differ from the catalogue. ``misfit`` = wrong part or wrong footprint. ``not_drawn`` = no drawing, look at the data sheet.
     A clean result does not replace the look at the preview and at the first board: the catalogue can be wrong too.
@@ -475,22 +475,16 @@ async def check_placement(ctx: Context, board: str, bom: str, placement: str, ge
     placed = placement_module.read_placement(texts[2])
     codes = {code for ref, code in placement_module.read_bom(texts[1]).items() if ref in placed}
     known = await asyncio.to_thread(_cache().load_drawings, codes)
-    if codes - known.keys() and gerbers:
-        files = [Path(f).expanduser() for f in (gerbers, bom, placement)]
-        refusal = await _ask_upload(ctx, "jlcpcb.com", files, confirmed)
-        if refusal:
-            return refusal
-        # Only the sides that carry parts: asking for both would be refused for a board with one side.
-        below = {place.bottom for ref, place in placed.items()}
-        sides = "both" if len(below) == 2 else "bottom" if True in below else "top"
-        await _run_quote(*files, sides=sides)
+    if codes - known.keys():
+        await asyncio.to_thread(quote.learn, _quote_client, codes - known.keys(), _cache().save_drawings)
         known = await asyncio.to_thread(_cache().load_drawings, codes)
     unknown = sorted(codes - known.keys())
     result = placement_module.check(*texts, known)
     if unknown:
         # Without this, a part that nobody looked at would hide among those that the catalogue does not draw.
         result["not_drawn"] = [part for part in result["not_drawn"] if part["code"] not in unknown]
-        result.update(unknown=unknown, clean=False, note="Call again with the gerbers to learn the unknown parts.")
+        result.update(unknown=unknown, clean=False,
+                      note="The site gave no pads for the unknown parts: out of stock, or wrong code. Look at their data sheets.")
     return {"status": "done", **result}
 
 

@@ -177,6 +177,10 @@ fills the form and reads the answers.
   one chosen on the site, not a parameter. The page itself only asks for the weight of the bare boards, so its estimate is too low for an assembly.
 * A carrier can be listed above its own limit of value ("≤$150"): it is removed.
 * The answers may hold the customer. Copy named fields only.
+* Between the list of the parts and the preview, up to three windows ask a question: parts without stock ("Do not place"), parts that the "Economic" line
+  cannot solder ("Switch to Standard PCBA", 25 $ per side in December 2026), and a notice when an RP2350 has not the crystal and the coil advised by its
+  maker. A last one, over the preview, names the parts without a drawing.
+* `searchByUuids` can be asked in several parts for a long list.
 * The form refuses other numbers of boards than those of its list.
 
 ### Drawings of the parts and angles

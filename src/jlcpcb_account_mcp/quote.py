@@ -16,6 +16,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import tempfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -41,7 +43,7 @@ JLCQUOTE = Site(f"https://{_HOST}/", post=frozenset({FREIGHT_PATH}),
 ARCHIVES = (".zip", ".rar")
 MAX_BYTES = 50 * 1024 * 1024
 # Everything this module may press by its name. Anything else is refused, see `_press`.
-_BUTTONS = frozenset({"NEXT", "Process BOM & CPL", "Confirm", "Bottom", "Top"})
+_BUTTONS = frozenset({"NEXT", "Process BOM & CPL", "Confirm", "Do not place", "Switch to Standard PCBA", "Bottom", "Top"})
 # Lines of the form that may be filled, with the parameter of `quote` that fills them.
 _ROWS = {"finish": "Surface Finish", "color": "PCB Color", "thickness": "PCB Thickness"}
 
@@ -173,6 +175,39 @@ def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, 
     return answer["data"]
 
 
+def _to_preview(page: _Page, parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Leave the list of the parts for the preview, and answer the questions that the site asks on the way.
+
+    Returns ``left_out``, the codes without enough stock, and ``standard``: True when a part cannot be soldered by the cheaper
+    "Economic" line, so that the whole assembly moves to the "Standard" one. Both change the price, so the user must see them.
+    """
+    page.until("__q.shown('NEXT').length > 0", 20, "the matched parts")
+    page.tab.pause(2)  # the button exists before the page listens to it
+    page.press("NEXT")
+    done = {"left_out": [], "standard": False}
+    for _ in range(12):
+        page.tab.pause(1.5)
+        # These windows are not built as the other ones of the page, hence the search by their buttons.
+        if page.js("__q.shown('Do not place').length > 0"):
+            # Yes, go on: a price without one part, which says so, is more useful than no price.
+            page.press("Do not place")
+            done["left_out"] = [part["code"] for part in parts if not part["in_stock"]]
+        elif page.js("__q.shown('Switch to Standard PCBA').length > 0"):
+            page.press("Switch to Standard PCBA")
+            done["standard"] = True
+        elif page.js("__q.shown('Continue to place order').length > 0"):
+            # The site wants the customer to tick "I have read the guide and understand the risks". Only the customer can say that.
+            notice = page.js("""(e => { while (e && e.innerText.length < 80) e = e.parentElement; return e ? e.innerText.slice(0, 400) : '' })
+                                (__q.shown('Continue to place order')[0])""")
+            raise JlcError("The site asks you to accept a notice, which this tool never does for you. Read it on the quote page: "
+                           + " ".join(notice.split()))
+        elif not page.js("__q.shown('Upload BOM/CPL').length > 0"):
+            return done  # this button is only on the list of the parts
+        elif done["standard"] and page.js("__q.shown('NEXT').length > 0"):
+            page.press("NEXT")  # the change of line brings back to the list
+    raise JlcError(f"The site stays on the list of the parts. Open {JLCQUOTE.origin}quote to see why.")
+
+
 def _parts(data: dict[str, Any]) -> list[dict[str, Any]]:
     """The parts as the site understood them. Named fields only: the answer also holds data of the customer."""
     return [{"code": c.get("componentCode"), "refs": ",".join(filter(None, (c.get("topDesignators"), c.get("bottomDesignators")))),
@@ -182,14 +217,26 @@ def _parts(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _drawings(page: _Page, codes: set[str]) -> dict[str, dict[str, Any] | None]:
     """Pads of the parts, from the answers that the preview receives. ``None`` for a part without a drawing."""
-    drawings = page.tab.answer(DRAWINGS, 40, quiet=1.5)
-    numbers = page.tab.answer(NUMBERS, 1)
+    drawings = [d for answer in page.tab.answers_of(DRAWINGS, 60, quiet=3) for d in answer.get("result") or []]
+    numbers = [n for answer in page.tab.answers_of(NUMBERS, 1) for n in answer.get("result") or []]
     if not drawings or not numbers:
         return {}
     # Two answers to join: the code of a part leads to its package, and several parts share one package.
-    by_id = {d["uuid"]: d for d in drawings.get("result") or []}
-    found = {n["number"]: by_id.get(n.get("puuid")) for n in numbers.get("result") or []}
+    by_id = {d["uuid"]: d for d in drawings}
+    found = {n["number"]: by_id.get(n.get("puuid")) for n in numbers}
     return {code: catalogue_part(found[code]) if found.get(code) else None for code in codes}
+
+
+def _message(page: _Page) -> str | None:
+    """Text of the message that the site shows over its preview, closed afterwards: the button under it does not answer.
+
+    Seen when a part has no drawing yet: "Footprints and models of C... will be completed after the order paid", with one more day.
+    """
+    text = page.js("(d => d && d.innerText.replace(/\\s+/g, ' ').trim())(__q.dialog())")
+    if text:
+        page.js("(__q.dialog().querySelector('.el-dialog__headerbtn, .el-dialog__close, [class*=close]') || {click() {}}).click()")
+        page.until("!__q.dialog()", 10, "the preview without its message")
+    return text or None
 
 
 def _pictures(page: _Page, folder: Path) -> list[str]:
@@ -270,7 +317,8 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
     ``sides``: "top", "bottom" or "both". ``finish``, ``color``, ``thickness``, ``stackup``: as the site writes them.
     ``vat_percent``: when it is given, each delivery method gets ``delivered_usd``, VAT included. ``pictures``: folder for the
     preview of both sides.
-    Returns the price (see ``summarise``), ``shipping``, ``parts``, and ``drawings`` for `placement.check`. Takes about a
+    Returns the price (see ``summarise``), ``shipping``, ``parts``, ``left_out`` (codes without enough stock: they are NOT in the price),
+    ``standard`` (see `_to_preview`), and ``drawings`` for `placement.check`. Takes about a
     minute and a half with an assembly.
     """
     if (bom is None) != (placement is None):
@@ -299,12 +347,12 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
             progress("assembly")
             matched = _assembly(page, bom, placement, sides)
             result["parts"] = _parts(matched)
-            # The button exists before the page listens to it, hence the short pause.
-            page.until("__q.shown('NEXT').length > 0", 20, "the matched parts")
-            tab.pause(2)
+            result.update(_to_preview(page, result["parts"]))
             progress("preview")
-            page.press("NEXT")
-            result["drawings"] = _drawings(page, {p["code"] for p in result["parts"] if p["code"]})
+            # A part that was left out is not drawn either. It must not be kept as "the catalogue has no drawing".
+            result["drawings"] = _drawings(page, {p["code"] for p in result["parts"] if p["code"]} - set(result["left_out"]))
+            if message := _message(page):
+                result["message"] = message
             if pictures:
                 result["pictures"] = _pictures(page, pictures)
             progress("price")
@@ -320,3 +368,56 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
         for method in result["shipping"]:
             method["delivered_usd"] = round((result["total_usd"] + method["usd"]) * (1 + vat_percent / 100), 2)
     return result
+
+
+# --- learning the drawings of parts, without a board of the user --------------------------------------------------------
+
+# Parts asked at once. The preview of some two hundred parts takes minutes, and one failure would lose them all.
+BATCH = 80
+
+
+def blank_board(file: Path) -> None:
+    """Write the Gerber archive of an empty board of 100 x 100 mm, with one hole.
+
+    The preview only gives the drawings of parts that stand on a board. This one shows nothing of anybody's work.
+    """
+    head = "%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n%ADD10C,0.100000*%\n%ADD11C,1.600000*%\nD10*\n"
+    corners = [(0, 0), (100, 0), (100, -100), (0, -100), (0, 0)]
+    outline = "".join(f"X{x * 10**6}Y{y * 10**6}D0{1 if i else 2}*\n" for i, (x, y) in enumerate(corners))
+    # One pad on each layer: the site refuses an empty copper layer.
+    pad = "D11*\nX50000000Y-50000000D03*\n"
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in ("F_Cu.gtl", "B_Cu.gbl", "F_Mask.gts", "B_Mask.gbs"):
+            archive.writestr(f"blank-{name}", head + pad + "M02*\n")
+        archive.writestr("blank-Edge_Cuts.gm1", head + outline + "M02*\n")
+        archive.writestr("blank.drl", "M48\nMETRIC\nT1C0.800\n%\nG90\nG05\nT1\nX50.0Y-50.0\nM30\n")
+
+
+def learn(client: JlcClient, codes: set[str], save: Callable[[dict[str, dict[str, Any] | None]], None]) -> None:
+    """Get the drawings of these parts of the catalogue, as `placement.check` wants them; ``None`` when there is no drawing.
+
+    ``save`` receives them after each batch, so a failure later does not lose what was learnt.
+
+    Only the codes are sent, on an empty board. About a minute for each ``BATCH`` parts. A code that the site does not know,
+    or that is out of stock, is not saved. Nor is an RP2350: without its crystal and its coil on the board, the site asks to accept
+    a notice, see `_to_preview`.
+    """
+    for start in range(0, len(codes), BATCH):
+        some = sorted(codes)[start:start + BATCH]
+        with tempfile.TemporaryDirectory() as folder, client.record() as tab:
+            board, bom, places = (Path(folder) / name for name in ("blank.zip", "parts.csv", "places.csv"))
+            blank_board(board)
+            bom.write_text("Comment,Designator,Footprint,LCSC Part #\n"
+                           + "".join(f"part,X{i},any,{code}\n" for i, code in enumerate(some)), "utf-8")
+            # Side by side on a grid. They may overlap: only their drawings matter here.
+            places.write_text("Designator,Mid X,Mid Y,Layer,Rotation\n"
+                              + "".join(f"X{i},{5 + i % 10 * 10}mm,{-5 - i // 10 * 10}mm,Top,0\n" for i in range(len(some))), "utf-8")
+            page = _Page(tab)
+            _open(page, board)
+            parts = _parts(_assembly(page, bom, places, "top"))
+            alone = {part["code"] for part in parts if (part["model"] or "").startswith("RP2350")}
+            if not alone:
+                left_out = _to_preview(page, parts)["left_out"]
+                save(_drawings(page, {part["code"] for part in parts} & set(some) - set(left_out)))
+        if alone:
+            learn(client, set(some) - alone, save)
