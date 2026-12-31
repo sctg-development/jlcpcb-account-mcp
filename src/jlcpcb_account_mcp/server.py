@@ -11,7 +11,8 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
 
-from . import bom, cached, cart, catalog, cnc, datasheets, dfm, inventory, launcher, orders
+from . import bom, cached, cart, catalog, cnc, datasheets, dfm, inventory, launcher, orders, quote
+from . import placement as placement_module  # "placement" is also a parameter of two tools
 from .cache import Cache
 from .client import JlcClient
 
@@ -21,6 +22,7 @@ _client = JlcClient(port=int(os.environ.get("JLCPCB_CDP_PORT", "9222")))
 # Same browser, other sites: each client only knows the addresses of its own site.
 _cnc_client = JlcClient(port=_client.port, site=cnc.JLCCNC)
 _dfm_client = JlcClient(port=_client.port, site=dfm.JLCDFM)
+_quote_client = JlcClient(port=_client.port, site=quote.JLCQUOTE)
 # Models sent to jlccnc.com since the start of the server, by the digest of their content: a second price for the
 # same file needs neither a new upload nor a new question to the user.
 _models: dict[str, dict[str, Any]] = {}
@@ -411,6 +413,85 @@ async def pcb_dfm_check(ctx: Context, archive: str, examples: int = 5, confirmed
     if refusal:
         return refusal
     return {"status": "done", **await asyncio.to_thread(dfm.check_gerber, _dfm_client, path, examples=examples)}
+
+
+def _path(text: str | None) -> Path | None:
+    """A path given by the assistant, with its "~" replaced. ``None`` stays ``None``."""
+    return Path(text).expanduser() if text else None
+
+
+async def _run_quote(gerbers: Path, bom_file: Path | None, placement_file: Path | None, **options: Any) -> dict[str, Any]:
+    """Ask the site for a price and keep the drawings of the parts, which serve the next checks without the site."""
+    result = await asyncio.to_thread(quote.quote, _quote_client, gerbers, bom_file, placement_file, **options)
+    drawings = result.pop("drawings", {})
+    if drawings:
+        await asyncio.to_thread(_cache().save_drawings, drawings)
+    return result
+
+
+@mcp.tool()
+async def pcb_quote(ctx: Context, gerbers: str, bom: str | None = None, placement: str | None = None, boards: int = 5,
+                    sides: str = "top", finish: str = "ENIG", color: str = "Green", thickness: str = "1.6mm",
+                    stackup: str | None = None, vat_percent: float | None = None, pictures: str | None = None,
+                    confirmed: bool = False) -> dict[str, Any]:
+    """Price of a circuit board at jlcpcb.com, bare or assembled with its parts, and its delivery. Orders nothing.
+
+    ``gerbers``: zip of the Gerber and drill files. ``bom`` and ``placement``: CSV files, together, for an assembly.
+    The files are SENT to jlcpcb.com with the user's account, so the user must approve first; if you get
+    ``needs_confirmation``, ask, then call again with ``confirmed=True``. Takes about 90 seconds with an assembly and
+    opens a tab in front of the debugging browser, which must be logged in, with the site in English.
+    boards: 5, 10, 15, 20, 25, 30, 50, 75, 100... one call for each quantity. sides: "top", "bottom" or "both".
+    stackup: code of the site such as "JLC04161H-7628", needed when tracks have a calculated impedance.
+    vat_percent: 20 for France; each method in ``shipping`` then gets ``delivered_usd``. Customs duty and the fee of the
+    carrier are NOT included: tell it to the user. Prices are in USD, without coupons, on the day of the call.
+    pictures: folder where the preview of both sides is saved, without anything of the account.
+    ``parts`` shows what the site understood: read ``in_stock``. After an assembly quote, run ``check_placement``.
+    """
+    files = [f for f in (_path(gerbers), _path(bom), _path(placement)) if f]
+    refusal = await _ask_upload(ctx, "jlcpcb.com", files, confirmed)
+    if refusal:
+        return refusal
+    return {"status": "done", **await _run_quote(files[0], _path(bom), _path(placement), boards=boards, sides=sides, finish=finish, color=color,
+                                                 thickness=thickness, stackup=stackup, vat_percent=vat_percent, pictures=_path(pictures))}
+
+
+@mcp.tool()
+async def check_placement(ctx: Context, board: str, bom: str, placement: str, gerbers: str | None = None,
+                          confirmed: bool = False) -> dict[str, Any]:
+    """Is each part of an assembly turned the right way for JLCPCB? Run it on every board before an order.
+
+    ``board``: the .kicad_pcb file, read on this computer and never sent. ``bom`` and ``placement``: the CSV files of the order.
+    KiCad and the catalogue do not give the angle zero to the same position, so a file that is right in KiCad can turn a chip.
+    The pads of the catalogue are laid on those of the board and compared, number by number.
+    The pads of a part are learnt during a quote, then kept. When some are ``unknown``, give ``gerbers`` as well: the
+    three files of the order are then SENT to jlcpcb.com, with the user's approval as in ``pcb_quote``.
+
+    ``corrections`` = degrees to add for each LCSC code: put them in the script that makes the file, not by hand in it.
+    ``look`` needs a person: the leads fit but the numbers do not prove the direction (LED, diode), or the pads or the holes
+    differ from the catalogue. ``misfit`` = wrong part or wrong footprint. ``not_drawn`` = no drawing, look at the data sheet.
+    A clean result does not replace the look at the preview and at the first board: the catalogue can be wrong too.
+    """
+    texts = [await asyncio.to_thread(Path(f).expanduser().read_text, "utf-8-sig") for f in (board, bom, placement)]
+    placed = placement_module.read_placement(texts[2])
+    codes = {code for ref, code in placement_module.read_bom(texts[1]).items() if ref in placed}
+    known = await asyncio.to_thread(_cache().load_drawings, codes)
+    if codes - known.keys() and gerbers:
+        files = [Path(f).expanduser() for f in (gerbers, bom, placement)]
+        refusal = await _ask_upload(ctx, "jlcpcb.com", files, confirmed)
+        if refusal:
+            return refusal
+        # Only the sides that carry parts: asking for both would be refused for a board with one side.
+        below = {place.bottom for ref, place in placed.items()}
+        sides = "both" if len(below) == 2 else "bottom" if True in below else "top"
+        await _run_quote(*files, sides=sides)
+        known = await asyncio.to_thread(_cache().load_drawings, codes)
+    unknown = sorted(codes - known.keys())
+    result = placement_module.check(*texts, known)
+    if unknown:
+        # Without this, a part that nobody looked at would hide among those that the catalogue does not draw.
+        result["not_drawn"] = [part for part in result["not_drawn"] if part["code"] not in unknown]
+        result.update(unknown=unknown, clean=False, note="Call again with the gerbers to learn the unknown parts.")
+    return {"status": "done", **result}
 
 
 class _Consent(BaseModel):

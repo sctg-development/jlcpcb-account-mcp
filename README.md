@@ -16,6 +16,10 @@ assistant work with **your own JLCPCB account**. It never orders and never pays:
   discounts, lead times and shipping. Nothing goes to the cart.
 * **`pcb_dfm_check`** — sends the Gerber archive of a board to [JLCDFM](https://jlcdfm.com) and returns the errors and
   warnings of the manufacturer's own check, worst value first, in millimetres.
+* **`pcb_quote`** — price of a circuit board, bare or **assembled with its parts**, and of its delivery to your country, from the
+  Gerber archive, the parts list and the placement file. Fees one by one, stock of each part, pictures of the preview.
+* **`check_placement`** — compares the placement file with your KiCad board and the catalogue, and gives the **angle to correct** for
+  each part that would be soldered turned. Works offline for the parts it already knows.
 * **`list_browsers`** — lists the installed Chromium-based browsers so you can choose one.
 * **`launch_browser`** — starts the dedicated Edge/Chrome window the server needs, after your consent.
 
@@ -28,9 +32,10 @@ buy from JLCPCB/LCSC with the stock, price and MOQ checked up front.
   *your* data. It is not a scraper and must not be used to harvest the catalogue
   or to access anyone else's data.
 * **Closed list of endpoints.** Hard allow-lists in [`client.py`](src/jlcpcb_account_mcp/client.py),
-  [`cnc.py`](src/jlcpcb_account_mcp/cnc.py) and [`dfm.py`](src/jlcpcb_account_mcp/dfm.py) name every call that is possible.
+  [`cnc.py`](src/jlcpcb_account_mcp/cnc.py), [`dfm.py`](src/jlcpcb_account_mcp/dfm.py) and [`quote.py`](src/jlcpcb_account_mcp/quote.py) name every call that is
+  possible, and every button that may be pressed.
   The only one that changes your account is *add to cart* (parts), after your approval. No order or payment call exists.
-* **Files leave your computer only if you agree.** `cnc_quote` and `pcb_dfm_check` upload a drawing: the server shows
+* **Files leave your computer only if you agree.** `cnc_quote`, `pcb_dfm_check`, `pcb_quote` and `check_placement` (for unknown parts) upload a drawing: the server shows
   the file names and the destination, then waits for your approval. JLCPCB keeps uploads in the history of your
   account: delete them there if they are confidential.
 * **Gentle.** Calls are serialised with >= 0.8 s between them; a typical question costs a handful of requests.
@@ -130,6 +135,26 @@ check that you are logged in; `pcb_dfm_check` then opens its own tab.
 * Automatic quotes stop above 20 pieces: `automatic: false` and no total means "ask the site", not "free".
 * **The board check runs inside the page**, with the tab in front: leave the window visible for the minute it takes.
   Its rules are those of assembly in series; a warning about hand-soldered parts can be harmless.
+
+## Board price and angles of the parts
+
+`pcb_quote` fills the quote page in a tab of its own, reads the price that the page receives, and stops before the cart. It takes about
+90 seconds with an assembly. Leave the window visible, and keep the site in English.
+
+* **Delivered price**: with `vat_percent`, each carrier gets a total with VAT. Customs duty and the fee of the carrier are not in it.
+* The site keeps the last quote as a draft, as when you leave the page yourself.
+
+`check_placement` answers a question that neither KiCad nor the site asks: *is each part turned the right way?* Both have their own angle
+zero. The tool lays the pads of the catalogue on the pads of the board, number by number.
+
+| Answer | Meaning | What to do |
+|---|---|---|
+| `corrections` | degrees to add for a part of the catalogue | put them in the script that makes the placement file |
+| `look` | the leads fit, but nothing proves the direction, or pads or holes differ | look at the preview and at the data sheet |
+| `misfit` | the leads miss the pads at every angle | wrong part or wrong footprint |
+| `not_drawn` | the catalogue has no drawing | look at the data sheet |
+
+The board file stays on your computer. A clean answer does not replace the look at the first board: the catalogue can be wrong too.
 
 ## Caveats
 

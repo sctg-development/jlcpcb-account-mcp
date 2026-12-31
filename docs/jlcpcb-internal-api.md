@@ -161,6 +161,34 @@ Origin `https://jlcdfm.com`, prefix `/api/overseas-dfm-service/`.
 * The browser slows a hidden tab until the check never ends. The tab is therefore brought to the front.
 * The result is in **mil**; `dfm.py` converts to millimetres. The counts were compared with those of the page: equal.
 
+## 8. Price of a board, bare or assembled (observed 2026-12-31)
+
+Origin `https://cart.jlcpcb.com`, prefix `/api/overseas-core-platform/`. The page adds a signed header to its calls. We do not imitate it: `quote.py`
+fills the form and reads the answers.
+
+| Answer read | When | Holds |
+|---|---|---|
+| `shoppingCart/calculationGoodsCostsNew` | after each change of the form | price of the bare board, weight |
+| `bomCpl/analyze/result` | after "Process BOM & CPL" | parts that were recognised, stock |
+| `easyeda.com/api/components/searchByNumbers`, then `searchByUuids` | when the preview opens | drawings of the parts, with their pads |
+| `newShoppingCart/calculation` | page "Quote & Order" | price of the assembly, fee by fee, and total weight |
+
+* `shoppingCart/calculateGoodsFreight` is the only one that is called from here. It answers without the header. `totalWeight` is in **grams**. The country is the
+  one chosen on the site, not a parameter. The page itself only asks for the weight of the bare boards, so its estimate is too low for an assembly.
+* A carrier can be listed above its own limit of value ("≤$150"): it is removed.
+* The answers may hold the customer. Copy named fields only.
+* The form refuses other numbers of boards than those of its list.
+
+### Drawings of the parts and angles
+
+* Unit: ten mils (0.254 mm), Y down, around `head.x`, `head.y`, the point that the machine holds.
+* A pad is a text: `PAD~shape~x~y~width~height~layer~net~number~radius of the hole~...`.
+* Angles turn counter-clockwise seen from the side where the part is. Below, the part is seen from below: checked on the preview with a SOT-23-5 at 0 and
+  90 degrees.
+* **The numbers of the catalogue are not always those of the maker.** Seen on the first board: an LED whose lead 1 is the anode while its neighbour has the
+  cathode there, and a connector of 100 contacts numbered by rows. This is why `look` exists and why the tool never corrects a part with two leads.
+* `customData.jlcPara.polarity` is "0" for a part without direction, but some ceramic capacitors have "1". The name of the package decides for them.
+
 ## Recipe: "1k, 0603, >= 75 mW, in immediate stock"
 
 Implemented in `tools/query_resistor_example.js`:

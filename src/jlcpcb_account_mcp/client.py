@@ -149,6 +149,89 @@ class _Session:
                          timeout)["result"].get("value")
 
 
+class _Recorder(_Session):
+    """A tab in which the caller works as a person would, while the answers that the page receives are kept.
+
+    For the pages that sign their own calls: this project does not imitate the signature, it reads what the page gets.
+    Only the answers of ``watched`` are kept, given as host and path: ``cart.jlcpcb.com/api/...``.
+    """
+
+    def __init__(self, ws: Any, watched: frozenset[str]) -> None:
+        super().__init__(ws)
+        self._watched = watched
+        self._open: dict[str, str] = {}
+        self._ready: list[tuple[str, str]] = []  # address and request, in the order of arrival
+
+    def _note(self, message: dict[str, Any]) -> None:
+        """Keep the trace of one event of the network."""
+        event = message.get("params", {})
+        if message.get("method") == "Network.requestWillBeSent":
+            url = urlsplit(event["request"]["url"])
+            if url.netloc + url.path in self._watched:
+                self._open[event["requestId"]] = url.netloc + url.path
+        elif message.get("method") == "Network.loadingFinished" and event["requestId"] in self._open:
+            self._ready.append((self._open.pop(event["requestId"]), event["requestId"]))
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 60) -> dict[str, Any]:
+        """As in ``_Session``, but the events that arrive meanwhile are noted instead of dropped."""
+        self._last += 1
+        self._ws.send(json.dumps({"id": self._last, "method": method, "params": params or {}}))
+        while (message := json.loads(self._ws.recv(timeout=timeout))).get("id") != self._last:
+            self._note(message)
+        if "error" in message:
+            raise JlcError(f"{method}: {message['error'].get('message')}")
+        result = message.get("result", {})
+        if "exceptionDetails" in result:
+            raise JlcError(result["exceptionDetails"].get("exception", {}).get("description", "JS error"))
+        return result
+
+    def pause(self, seconds: float) -> None:
+        """Wait, and go on noting the answers."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            try:
+                self._note(json.loads(self._ws.recv(timeout=left)))
+            except TimeoutError:
+                return
+
+    def forget(self) -> None:
+        """Drop the answers received so far, so that ``answer`` gives the result of the next action and not an older one."""
+        self.pause(0.05)
+        self._ready.clear()
+
+    def answer(self, address: str, seconds: float, quiet: float = 0) -> Any:
+        """Last answer received from ``address``, waiting ``seconds`` at most; ``None`` when there is none.
+
+        ``quiet``: after an answer, wait this time for a newer one. A page that asks again after each change of a form
+        gives a price for the old form first. Returns the whole answer, because the sites of the family do not agree on
+        its shape.
+        """
+        if address not in self._watched:
+            raise ValueError(f"Endpoint not allowed (watched allow-list): {address}")
+        end, request = time.monotonic() + seconds, None
+        while True:
+            newer = [r for a, r in self._ready if a == address]
+            if newer:
+                request = newer[-1]
+                self._ready = [item for item in self._ready if item[0] != address]
+                end = min(end, time.monotonic() + quiet) if quiet else time.monotonic()
+            if time.monotonic() >= end:
+                break
+            self.pause(min(0.25, max(0.01, end - time.monotonic())))
+        if request is None:
+            return None
+        body = self.call("Network.getResponseBody", {"requestId": request})
+        text = base64.b64decode(body["body"]).decode("utf-8") if body.get("base64Encoded") else body["body"]
+        return json.loads(text)
+
+    def choose_files(self, selector: str, files: list[Path]) -> None:
+        """Give local files to a file box of the page. They leave this computer: the user must have agreed before."""
+        box = self.call("Runtime.evaluate", {"expression": f"document.querySelector({json.dumps(selector)})"})["result"]
+        if "objectId" not in box:
+            raise JlcError(f"The page has no file box {selector}")
+        self.call("DOM.setFileInputFiles", {"files": [str(f.resolve(strict=True)) for f in files], "objectId": box["objectId"]})
+
+
 class JlcClient:
     """Calls the internal JSON API of one site from inside a logged-in browser tab of that site."""
 
@@ -180,19 +263,38 @@ class JlcClient:
         raise NoJlcTab(f"Open {self.site.origin} in the debugging browser and log in, then retry.")
 
     @contextmanager
+    def record(self) -> Iterator[_Recorder]:
+        """Open an empty tab that notes the ``watched`` answers of the site, and close it at the end.
+
+        The caller opens the page itself, once the tab is listening: the first answers would be lost otherwise.
+        """
+        with self._lock, self._tab("about:blank") as address, connect(address, max_size=None, open_timeout=5) as ws:
+            session = _Recorder(ws, self.site.watched)
+            session.call("Network.enable")
+            session.call("Page.bringToFront")
+            session.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            yield session
+
+    @contextmanager
     def new_tab(self, path: str) -> Iterator[_Session]:
         """Open a page of the site in a tab of its own, in front, and close it at the end.
 
         For the few answers that only exist once the page has computed them. In front, because a browser stops the
         drawing loop of a hidden tab, and a page that computes in this loop then never ends.
         """
-        tab = self._browser("new?" + quote(self.site.origin + path.lstrip("/"), safe=":/?&="), "PUT")
+        page = quote(self.site.origin + path.lstrip("/"), safe=":/?&=")
+        with self._tab(page) as address, connect(address, max_size=None, open_timeout=5) as ws:
+            session = _Session(ws)
+            session.call("Page.bringToFront")
+            session.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            yield session
+
+    @contextmanager
+    def _tab(self, page: str) -> Iterator[str]:
+        """Open a tab, give the address of its DevTools connection, and close this tab, never another one."""
+        tab = self._browser("new?" + page, "PUT")
         try:
-            with connect(tab["webSocketDebuggerUrl"], max_size=None, open_timeout=5) as ws:
-                session = _Session(ws)
-                session.call("Page.bringToFront")
-                session.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
-                yield session
+            yield tab["webSocketDebuggerUrl"]
         finally:
             self._browser(f"close/{tab['id']}")
             # The browser answers before the tab is gone. The next call would then choose a tab that is dying.
@@ -210,6 +312,12 @@ class JlcClient:
         if path not in self.site.post:
             raise ValueError(f"Endpoint not allowed (read-only allow-list): {path}")
         return self._call("POST", path, body)
+
+    def post_from(self, session: _Session, path: str, body: Any) -> Any:
+        """As ``post``, but from a tab that the caller already holds, inside ``record`` for example."""
+        if path not in self.site.post:
+            raise ValueError(f"Endpoint not allowed (read-only allow-list): {path}")
+        return self._unwrap(session.evaluate(self._fetch("POST", path, body)))
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET one of the read-only paths of the site and return ``response["data"]``."""
@@ -288,13 +396,16 @@ class JlcClient:
 
     def _call(self, method: str, path: str, body: Any) -> Any:
         """Run one same-origin ``fetch`` in the tab, serialised and throttled, and unwrap ``data``."""
+        return self._unwrap(self._in_tab(lambda session: session.evaluate(self._fetch(method, path, body))))
+
+    @staticmethod
+    def _fetch(method: str, path: str, body: Any) -> str:
+        """The JavaScript of one ``fetch`` that answers with the text received."""
         # ensure_ascii escapes non-ASCII (e.g. the ohm sign) so the JS literal is safe.
         options = {"method": method, "credentials": "include"}
         if body is not None:
             options.update(headers={"content-type": "application/json"}, body=json.dumps(body))
-        js = ("(async()=>{const r=await fetch(%s,%s);return await r.text();})()"
-              % (json.dumps(path), json.dumps(options)))
-        return self._unwrap(self._in_tab(lambda session: session.evaluate(js)))
+        return "(async()=>{const r=await fetch(%s,%s);return await r.text();})()" % (json.dumps(path), json.dumps(options))
 
     def _in_tab(self, action: Any) -> Any:
         """Run ``action(session)`` in the tab of the site, one at a time and not faster than ``min_interval``."""
