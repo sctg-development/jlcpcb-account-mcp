@@ -5,7 +5,7 @@ import pytest
 
 from jlcpcb_account_mcp import quote
 from jlcpcb_account_mcp.cache import Cache
-from jlcpcb_account_mcp.client import JlcClient, _Recorder
+from jlcpcb_account_mcp.client import JlcClient, JlcError, _Recorder
 
 # Invented amounts. The names are those of the site; the customer must never come out.
 ANSWER = {"pcbRealMoney": 20.0, "smtDummyMoney": 100.0, "totalRealMoney": 120.0, "customerInfo": {"customerCode": "SECRET"}, "itemCosts": {
@@ -94,3 +94,37 @@ def test_drawings_in_the_cache(tmp_path):
     cache.save_drawings({"C1": {"title": "t"}, "C2": None})
     # "Not drawn" and "never seen" are two answers.
     assert cache.load_drawings({"C1", "C2", "C3"}) == {"C1": {"title": "t"}, "C2": None}
+
+
+class Window:
+    """A page that shows one notice after the list of the parts, and leaves the list once it is accepted."""
+
+    def __init__(self, notice):
+        self.notice, self.pressed, self.tab = notice, [], self
+
+    def until(self, *_):
+        """Everything is already there."""
+
+    def pause(self, _):
+        """No time passes in a test."""
+
+    def press(self, label, *_):
+        self.pressed.append(label)
+        if label == "Confirm":
+            self.notice = ""
+
+    def js(self, script):
+        # The list of the parts is left as soon as no notice covers it.
+        return self.notice if script == quote._NOTICE else False
+
+
+def test_only_the_sentence_that_the_user_accepts_is_ticked():
+    guide, risks = "I have read the design guide.", "I have read the guide and understand the potential risks of using other designs."
+    page = Window(guide)
+    quote._to_preview(page, [], guide)
+    assert page.pressed == ["NEXT", "Confirm"]
+    for notice, accepted in ((guide, None), (risks, guide), (risks, risks)):
+        page = Window(notice)
+        with pytest.raises(JlcError, match="accept a notice"):
+            quote._to_preview(page, [], accepted)
+        assert "Confirm" not in page.pressed

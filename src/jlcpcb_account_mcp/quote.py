@@ -140,8 +140,12 @@ def _stackup(page: _Page, name: str) -> None:
     page.until("!__q.dialog()", 10, "the form after the choice of the stackup")
 
 
-def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, Any]:
-    """Ask for the assembly and give its two files. Returns the answer of the site about the parts."""
+def _assembly(page: _Page, bom: Path, placement: Path, sides: str, only_two: bool = False,
+              options: Callable[[], None] = lambda: None) -> dict[str, Any]:
+    """Ask for the assembly and give its two files. Returns the answer of the site about the parts.
+
+    ``options`` chooses the finish, the color and the thickness: the site can forget them when it adds rails for the assembly.
+    """
     # The switch has no text, so it is the one element that is found by the name of its block.
     page.js("document.querySelector('#smtQuoteRef .switch-btn').click()")
     page.until("__q.row('Assembly Side') !== null", 15, "the options of the assembly")
@@ -149,7 +153,11 @@ def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, 
         # The economic assembly solders one side only.
         page.choose("PCBA Type", "Standard")
         page.tab.pause(1)
+    if only_two:
+        page.choose("PCBA Qty", "2")
     page.choose("Assembly Side", {"top": "Top Side", "bottom": "Bottom Side", "both": "Both Sides"}[sides])
+    page.tab.pause(1)
+    options()
     page.tab.answer(BOARD_PRICE, 10, quiet=1.5)
     page.press("NEXT")
     page.until("location.pathname.startsWith('/smt-order')", 30, "the pages of the assembly. Are you logged in?")
@@ -175,11 +183,24 @@ def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, 
     return answer["data"]
 
 
-def _to_preview(page: _Page, parts: list[dict[str, Any]]) -> dict[str, Any]:
+# Text of a window with a box "I have read...", or "". The buttons of these windows change ("Confirm", "Continue to place order"), the sentence
+# does not. The window is the first block around the sentence that also holds a button.
+_NOTICE = """(e => { while (e && !e.querySelector('button')) e = e.parentElement; return e ? e.innerText.replace(/\\s+/g, ' ').trim().slice(0, 400)
+                    : '' })
+             ([...document.querySelectorAll('label,span,p,div')].filter(e => e.getBoundingClientRect().width > 0
+              && /^I have read/.test((e.innerText || '').trim())).pop())"""
+
+
+# Notices that may be accepted for a user who asks for it. A sentence about risks is not here: it is read and accepted on the site.
+_SENTENCES = frozenset({"I have read the design guide."})
+
+
+def _to_preview(page: _Page, parts: list[dict[str, Any]], accepted: str | None = None) -> dict[str, Any]:
     """Leave the list of the parts for the preview, and answer the questions that the site asks on the way.
 
     Returns ``left_out``, the codes without enough stock, and ``standard``: True when a part cannot be soldered by the cheaper
     "Economic" line, so that the whole assembly moves to the "Standard" one. Both change the price, so the user must see them.
+    ``accepted``: the sentence of a notice that the user accepts, word for word. Any other notice stops the quote.
     """
     page.until("__q.shown('NEXT').length > 0", 20, "the matched parts")
     page.tab.pause(2)  # the button exists before the page listens to it
@@ -188,6 +209,15 @@ def _to_preview(page: _Page, parts: list[dict[str, Any]]) -> dict[str, Any]:
     for _ in range(12):
         page.tab.pause(1.5)
         # These windows are not built as the other ones of the page, hence the search by their buttons.
+        if notice := page.js(_NOTICE):
+            # Only the customer can say that something was read, or that a risk is accepted: with the sentence itself, so that a yes to one
+            # notice never answers another one.
+            if accepted and accepted in _SENTENCES and accepted in notice:
+                page.js(f"__q.shown({json.dumps(accepted)}).pop().closest('label, [class*=checkbox]').click()")
+                page.tab.pause(1)
+                page.press("Confirm")
+                continue
+            raise JlcError("The site asks you to accept a notice, which this tool never does for you. Read it on the quote page: " + notice)
         if page.js("__q.shown('Do not place').length > 0"):
             # Yes, go on: a price without one part, which says so, is more useful than no price.
             page.press("Do not place")
@@ -195,12 +225,6 @@ def _to_preview(page: _Page, parts: list[dict[str, Any]]) -> dict[str, Any]:
         elif page.js("__q.shown('Switch to Standard PCBA').length > 0"):
             page.press("Switch to Standard PCBA")
             done["standard"] = True
-        elif page.js("__q.shown('Continue to place order').length > 0"):
-            # The site wants the customer to tick "I have read the guide and understand the risks". Only the customer can say that.
-            notice = page.js("""(e => { while (e && e.innerText.length < 80) e = e.parentElement; return e ? e.innerText.slice(0, 400) : '' })
-                                (__q.shown('Continue to place order')[0])""")
-            raise JlcError("The site asks you to accept a notice, which this tool never does for you. Read it on the quote page: "
-                           + " ".join(notice.split()))
         elif not page.js("__q.shown('Upload BOM/CPL').length > 0"):
             return done  # this button is only on the list of the parts
         elif done["standard"] and page.js("__q.shown('NEXT').length > 0"):
@@ -311,18 +335,23 @@ def summarise(answer: dict[str, Any], assembled: bool) -> dict[str, Any]:
 
 def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: Path | None = None, boards: int = 5, sides: str = "top",
           finish: str = "ENIG", color: str = "Green", thickness: str = "1.6mm", stackup: str | None = None, vat_percent: float | None = None,
-          pictures: Path | None = None, progress: Callable[[str], None] = lambda step: None) -> dict[str, Any]:
+          pictures: Path | None = None, accepted: str | None = None, only_two: bool = False,
+          progress: Callable[[str], None] = lambda step: None) -> dict[str, Any]:
     """Price of ``boards`` boards; with ``bom`` and ``placement``, assembled. The caller must have the user's consent.
 
     ``sides``: "top", "bottom" or "both". ``finish``, ``color``, ``thickness``, ``stackup``: as the site writes them.
     ``vat_percent``: when it is given, each delivery method gets ``delivered_usd``, VAT included. ``pictures``: folder for the
     preview of both sides.
+    ``only_two``: with ``boards=5``, assemble two of them and receive the three others bare: the smallest order of the site.
+    ``accepted``: sentence of a notice that the user has accepted, see `_to_preview`.
     Returns the price (see ``summarise``), ``shipping``, ``parts``, ``left_out`` (codes without enough stock: they are NOT in the price),
     ``standard`` (see `_to_preview`), and ``drawings`` for `placement.check`. Takes about a
     minute and a half with an assembly.
     """
     if (bom is None) != (placement is None):
         raise ValueError("An assembly needs both the parts list and the placement file")
+    if only_two and (boards != 5 or bom is None):
+        raise ValueError("The site assembles two boards only in an order of 5")
     if sides not in ("top", "bottom", "both"):
         raise ValueError("sides must be top, bottom or both")
     if gerbers.suffix.lower() not in ARCHIVES:
@@ -337,17 +366,23 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
         tab.forget()
         if boards != 5:  # the choice of the site when the page opens
             _quantity(page, boards)
-        for value, row in ((finish, _ROWS["finish"]), (color, _ROWS["color"]), (thickness, _ROWS["thickness"])):
-            page.choose(row, value)
+
+        def options() -> None:
+            """The choices of the caller, made again after each change that can undo them."""
+            for value, row in ((finish, _ROWS["finish"]), (color, _ROWS["color"]), (thickness, _ROWS["thickness"])):
+                page.choose(row, value)
+        options()
         if stackup:
             _stackup(page, stackup)
         answer = tab.answer(BOARD_PRICE, 20, quiet=2)
         result: dict[str, Any] = {"board": board, "boards": boards}
         if bom and placement:
             progress("assembly")
-            matched = _assembly(page, bom, placement, sides)
+            matched = _assembly(page, bom, placement, sides, only_two, options)
             result["parts"] = _parts(matched)
-            result.update(_to_preview(page, result["parts"]))
+            result.update(_to_preview(page, result["parts"], accepted))
+            # Two sides are always made by the Standard line, without a question of the site.
+            result["standard"] = result["standard"] or sides == "both"
             progress("preview")
             # A part that was left out is not drawn either. It must not be kept as "the catalogue has no drawing".
             result["drawings"] = _drawings(page, {p["code"] for p in result["parts"] if p["code"]} - set(result["left_out"]))
@@ -361,7 +396,8 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
         if not answer or answer.get("code") != 200:
             raise JlcError(f"The site gave no price: {(answer or {}).get('message') or 'no answer'}")
         result.update(summarise(answer["data"], bool(bom)))
-        result["unit_usd"] = round(result["total_usd"] / boards, 2)
+        # Bare boards that come with two assembled ones have little value: the price is the one of the two.
+        result["unit_usd"] = round(result["total_usd"] / (2 if only_two else boards), 2)
         # The site only shows the transport of the bare boards. Asked again here with the weight of the assembled ones.
         result["shipping"] = _shipping(client, page, board.get("size_mm") or [100, 100], boards, result["total_usd"], result["weight_g"] or 0)
     if vat_percent is not None:
