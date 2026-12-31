@@ -206,20 +206,27 @@ class _Recorder(_Session):
         gives a price for the old form first. Returns the whole answer, because the sites of the family do not agree on
         its shape.
         """
+        found = self.answers_of(address, seconds, quiet)
+        return found[-1] if found else None
+
+    def answers_of(self, address: str, seconds: float, quiet: float = 0) -> list[Any]:
+        """As ``answer``, but every answer in the order of arrival: a page may ask for a long list in several parts."""
         if address not in self._watched:
             raise ValueError(f"Endpoint not allowed (watched allow-list): {address}")
-        end, request = time.monotonic() + seconds, None
+        end, requests = time.monotonic() + seconds, []
         while True:
             newer = [r for a, r in self._ready if a == address]
             if newer:
-                request = newer[-1]
+                requests += newer
                 self._ready = [item for item in self._ready if item[0] != address]
                 end = min(end, time.monotonic() + quiet) if quiet else time.monotonic()
             if time.monotonic() >= end:
                 break
             self.pause(min(0.25, max(0.01, end - time.monotonic())))
-        if request is None:
-            return None
+        return [self._body(request) for request in requests]
+
+    def _body(self, request: str) -> Any:
+        """Content of one answer, which the browser gives as text or, for some types, in base64."""
         body = self.call("Network.getResponseBody", {"requestId": request})
         text = base64.b64decode(body["body"]).decode("utf-8") if body.get("base64Encoded") else body["body"]
         return json.loads(text)

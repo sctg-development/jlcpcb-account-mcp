@@ -104,6 +104,11 @@ def board_pads(text: str) -> dict[str, list[Pad]]:
             here = [float(v) for v in _child(pad, "at") if re.fullmatch(r"-?[\d.]+", v)]
             size = [float(v) for v in _child(pad, "size")]
             hole = next((float(v) for v in _child(pad, "drill") if isinstance(v, str) and re.fullmatch(r"[\d.]+", v)), 0.0)
+            # A pad with a free shape (tab of a SOT-89) only gives the size of its anchor: take the box around its polygons.
+            for shape in _child(pad, "primitives"):
+                corners = [(float(v[1]), float(v[2])) for v in _child(shape, "pts") if isinstance(v, list) and v[0] == "xy"]
+                if corners and shape[0] == "gr_poly":
+                    size = [max(size[i], 2 * max(abs(c[i]) for c in corners)) for i in (0, 1)]
             dx, dy = _turn(here[0], here[1], turn)
             # The angle of a pad in the file already contains the angle of its part; its position does not.
             found.setdefault(name, []).append(
@@ -200,7 +205,56 @@ def _same(number: str, pads: dict[str, list[Pad]]) -> list[Pad]:
 
 
 def compare(part: dict[str, Any], board: list[Pad], place: Place) -> dict[str, Any]:
-    """Lay the catalogue part on the pads of the board and say if its angle is right.
+    """Lay the catalogue part on the pads of the board, and say if its angle and its position are right.
+
+    The verdicts are those of `_fit`, and one more, ``move``: the part fits, but away from the place of the file. KiCad puts the
+    origin of most parts with wires on their lead 1, and the catalogue in the middle. ``move_mm`` is what to add to X and Y of the
+    file, and ``own_move_mm`` the same for a part at 0 degrees on the upper side, which is the same for each part of a code.
+    """
+    found = _fit(part, board, place)
+    if found["verdict"] != "misfit" or not part["pads"] or not board:
+        return found
+    for x, y in _shifts(part, board, place):
+        moved = _fit(part, board, Place(place.x + x, place.y + y, place.angle, place.bottom))
+        if moved["verdict"] != "misfit":
+            own = _turn(-x if place.bottom else x, y, -place.angle)
+            # The file counts Y upwards. "+ 0" turns "-0.0" into "0.0".
+            return {**moved, "verdict": "move", "move_mm": [round(x, 2) + 0, round(-y, 2) + 0],
+                    "own_move_mm": [round(own[0], 2) + 0, round(-own[1], 2) + 0]}
+    return found
+
+
+def _shifts(part: dict[str, Any], board: list[Pad], place: Place) -> list[tuple[float, float]]:
+    """Moves worth a try: those that bring the leads on the pads with their numbers, then one that joins the two middles.
+
+    The first ones are better: a row of three contacts also fits when it is moved by one contact, but then the numbers disagree.
+    """
+    by_number: dict[str, list[Pad]] = {}
+    for pad in board:
+        by_number.setdefault(pad.number, []).append(pad)
+    by_names, by_middle = [], []
+    middle = lambda values: (min(values) + max(values)) / 2
+    for turn in TURNS:
+        leads = [(_same(number, by_number), *_laid(x, y, place, turn)) for number, x, y, _, _ in part["pads"]]
+        # Only numbers written once: with two pads "1", nothing says which one is meant.
+        pairs = [(pads[0].x - x, pads[0].y - y) for pads, x, y in leads if len(pads) == 1]
+        # All the pairs must agree, or this angle is not the right one.
+        if pairs and all(math.dist(pair, pairs[0]) < 2 * HOLE_LIMIT for pair in pairs):
+            by_names.append((sum(x for x, _ in pairs) / len(pairs), sum(y for _, y in pairs) / len(pairs)))
+        by_middle.append((middle([p.x for p in board]) - middle([x for _, x, _ in leads]),
+                          middle([p.y for p in board]) - middle([y for _, _, y in leads])))
+    return by_names + by_middle
+
+
+def _laid(x: float, y: float, place: Place, turn: float) -> tuple[float, float]:
+    """Where a point of the catalogue part falls on the board, when the part is turned by ``turn`` more than in the file."""
+    x, y = _turn(x, y, place.angle + turn)
+    # Under the board, the part is seen through it: left and right change places.
+    return place.x + (-x if place.bottom else x), place.y + y
+
+
+def _fit(part: dict[str, Any], board: list[Pad], place: Place) -> dict[str, Any]:
+    """Lay the catalogue part on the pads of the board, at this place, and say if its angle is right.
 
     ``verdict``:
 
@@ -208,7 +262,7 @@ def compare(part: dict[str, Any], board: list[Pad], place: Place) -> dict[str, A
     * ``turn``: it would be, with the angle ``use_angle``;
     * ``look``: the leads are on pads, but the numbers of the catalogue and of the board disagree at every angle, or the
       part has two leads and a direction. Catalogues do not agree on the first lead of a diode: a person must look;
-    * ``misfit``: at no angle do the leads fall on the pads. Wrong part, wrong footprint or wrong position.
+    * ``misfit``: at no angle do the leads fall on the pads. Wrong part, wrong footprint, or wrong position: see `compare`.
 
     ``partly`` is added when the leads only touch the pads: the maker advises other pads, and the joint may be weak.
     ``hole_mismatch_mm`` is added when the holes of the two drawings are not at the same distances.
@@ -219,12 +273,7 @@ def compare(part: dict[str, Any], board: list[Pad], place: Place) -> dict[str, A
 
     def leads(turn: float) -> list[tuple[str, float, float, float, float]]:
         """Leads of the part on the board: number, x, y, hole, half of the short side."""
-        found = []
-        for number, x, y, hole, half in part["pads"]:
-            x, y = _turn(x, y, place.angle + turn)
-            # Under the board, the part is seen through it: left and right change places.
-            found.append((number, place.x + (-x if place.bottom else x), place.y + y, hole, half))
-        return found
+        return [(number, *_laid(x, y, place, turn), hole, half) for number, x, y, hole, half in part["pads"]]
 
     # First the middle of each lead must be on a pad. If no angle does it, it is enough that the two pads overlap.
     for touch in (False, True):
@@ -248,6 +297,11 @@ def compare(part: dict[str, Any], board: list[Pad], place: Place) -> dict[str, A
         result["verdict"] = "ok"
     elif right is None:
         result.update(verdict="look", why="the numbers of the catalogue and of the board disagree at every angle")
+        fits = [t for t in TURNS if on_pads[t]]
+        if len(fits) == 1 and fits[0]:
+            # The shape alone proves the angle, a transistor with three legs for example. Makers do number them in both directions
+            # (BCX56, BSS84), so the function of each leg is still to be read in the data sheet.
+            result["use_angle"] = (place.angle + fits[0]) % 360
     elif on_pads[0] and len(part["pads"]) == 2:
         result.update(verdict="look", why="two leads and a direction: the catalogue numbers them the other way round")
     else:
@@ -281,13 +335,15 @@ def check(board: str, bom: str, placement: str, parts: dict[str, dict[str, Any] 
 
     ``parts``: ``{LCSC code: catalogue_part(...)}``, ``None`` for a part that the catalogue does not draw.
     Returns ``clean`` (nothing to do), the parts of each verdict that is not ``ok``, ``corrections``
-    (``{code: degrees to add}``, when all the parts of a code agree), and what could not be compared.
+    (``{code: degrees to add}``, when all the parts of a code agree), ``moves`` (``{code: [mm, mm] to add for a part at 0
+    degrees}``, same condition), and what could not be compared.
     """
     pads, codes, places = board_pads(board), read_bom(bom), read_placement(placement)
     origin = board_origin(board)
     x0, y0 = origin if _from_origin(places, pads, origin) else (0.0, 0.0)
-    result: dict[str, Any] = {"ok": [], "turn": [], "look": [], "misfit": [], "not_drawn": [], "not_on_board": []}
+    result: dict[str, Any] = {"ok": [], "turn": [], "move": [], "look": [], "misfit": [], "not_drawn": [], "not_on_board": []}
     added: dict[str, set[float]] = {}
+    moved: dict[str, set[tuple[float, float]]] = {}
     for ref, place in sorted(places.items()):
         code = codes.get(ref)
         if code is None:
@@ -301,6 +357,7 @@ def check(board: str, bom: str, placement: str, parts: dict[str, dict[str, Any] 
         place = Place(place.x + x0, place.y + y0, place.angle, place.bottom)
         found = compare(parts[code], pads[ref], place)
         verdict = found.pop("verdict")
+        moved.setdefault(code, set()).add(tuple(found.get("own_move_mm", (0.0, 0.0))))
         added.setdefault(code, set()).add((found.get("use_angle", place.angle) - place.angle) % 360)
         if verdict == "ok" and not found.keys() & {"hole_mismatch_mm", "partly"}:
             result["ok"].append(ref)
@@ -308,8 +365,9 @@ def check(board: str, bom: str, placement: str, parts: dict[str, dict[str, Any] 
             # A doubt about the holes or the pads is worth a look even when the angle is right.
             result["look" if verdict == "ok" else verdict].append({"ref": ref, "code": code, "part": parts[code]["title"], **found})
     result["corrections"] = {code: next(iter(turns)) for code, turns in added.items() if len(turns) == 1 and turns != {0.0}}
+    result["moves"] = {code: list(next(iter(ways))) for code, ways in moved.items() if len(ways) == 1 and ways != {(0.0, 0.0)}}
     result["without_place"] = sorted(ref for ref in codes if ref not in places)
-    result["clean"] = not any(result[k] for k in ("turn", "look", "misfit", "not_drawn", "not_on_board", "without_place"))
+    result["clean"] = not any(result[k] for k in ("turn", "move", "look", "misfit", "not_drawn", "not_on_board", "without_place"))
     return result
 
 

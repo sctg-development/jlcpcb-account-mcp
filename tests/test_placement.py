@@ -69,9 +69,40 @@ def test_numbers_that_never_agree_need_a_person():
     assert "disagree" in result["look"][0]["why"]
 
 
+def test_the_shape_gives_the_angle_when_the_numbers_are_mirrored():
+    three = [(1, -1, -1, 1, .6, 0), (2, -1, 1, 1, .6, 0), (3, 1, 0, 1, .6, 0)]
+    mirrored = [({1: 2, 2: 1, 3: 3}[n], *rest) for n, *rest in three]
+    board = "(kicad_pcb (version 1) " + footprint("Q1", "50 60", three) + ")"
+    result = p.check(board, "Designator,LCSC Part #\nQ1,C1009\n", "Designator,Mid X,Mid Y,Layer,Rotation\nQ1,50,-60,Top,0\n",
+                     {"C1009": drawn(mirrored, turn=180)})
+    assert result["look"][0]["use_angle"] == 180 and "disagree" in result["look"][0]["why"]
+
+
+def test_the_tab_of_a_free_shape_counts_as_pad():
+    text = ('(kicad_pcb (footprint "x" (at 0 0) (property "Reference" "Q1") (pad "2" smd custom (at 0 0) (size 1 1) '
+            '(primitives (gr_poly (pts (xy 0 -1) (xy 4 -1) (xy 4 1) (xy 0 1)))))))')
+    assert p.board_pads(text)["Q1"][0].holds(3.5, 0.5)
+
+
 def test_another_footprint_is_a_misfit():
     wide = [(n, x * 3, y * 3, w, h, hole) for n, x, y, w, h, hole in CHIP]
     assert p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1001=drawn(wide)))["misfit"][0]["ref"] == "U1"
+
+
+def test_a_part_counted_from_its_lead_1_must_move():
+    # The three contacts of a terminal, counted from the first one by KiCad and from the middle by the catalogue.
+    row = [(i + 1, i * 5, 0, 2, 2, 1) for i in range(3)]
+    middle = [(n, x - 5, y, w, h, hole) for n, x, y, w, h, hole in row]
+    for angle, move in ((0, [5, 0]), (90, [0, 5]), (180, [-5, 0])):
+        board = "(kicad_pcb (version 1) " + footprint("J9", f"50 60 {angle}", row) + ")"
+        text = f"Designator,Mid X,Mid Y,Layer,Rotation\nJ9,50mm,-60mm,Top,{angle}\n"
+        result = p.check(board, "Designator,LCSC Part #\nJ9,C1009\n", text, {"C1009": drawn(middle)})
+        assert result["move"][0]["move_mm"] == move and result["moves"] == {"C1009": [5, 0]} and not result["clean"]
+        # The corrected file is right, and with a part drawn the other way round the angle is given as well.
+        again = text.replace("50mm,-60mm", f"{50 + move[0]}mm,{-60 + move[1]}mm")
+        assert p.check(board, "Designator,LCSC Part #\nJ9,C1009\n", again, {"C1009": drawn(middle)})["clean"]
+        turned = p.check(board, "Designator,LCSC Part #\nJ9,C1009\n", text, {"C1009": drawn(middle, turn=180)})
+        assert turned["corrections"] == {"C1009": 180} and turned["moves"] == {"C1009": [5, 0]}
 
 
 def test_pads_that_only_overlap_are_reported():
