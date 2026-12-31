@@ -8,6 +8,9 @@ assistant work with **your own JLCPCB account**. It never orders and never pays:
   ("1k, 0603, >= 75 mW, in stock"), flagging parts you already own.
 * **`get_part`**, **`inventory_value`**, **`check_bom`** — lookup, replacement value, and "what must I buy" for a BOM.
 * **`download_datasheets`** — saves the PDF datasheet of LCSC codes into a folder.
+* **`my_orders`** — your past orders, by payment. Prices, addresses and telephone numbers are dropped.
+* **`download_order_files`** — saves again the Gerber archive of a board you ordered, or the parts list and placement of
+  an assembly.
 * **`cnc_options`** — materials of [JLCCNC](https://jlccnc.com) and the finishes offered for each one.
 * **`cnc_quote`** — automatic price of machined parts from their STEP files: material, finish, tolerance, quantity
   discounts, lead times and shipping. Nothing goes to the cart.

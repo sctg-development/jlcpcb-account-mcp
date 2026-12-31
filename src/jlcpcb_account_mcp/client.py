@@ -18,16 +18,17 @@ Safety rails (visible on purpose, so JLCPCB or anyone else can audit them):
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from websockets.sync.client import connect
 
@@ -43,11 +44,21 @@ _ORDER_PLATFORM = "/api/overseas-smt-component-order-platform/v1/overseasSmtComp
 CART_PAGE_PATH = _ORDER_PLATFORM + "querySmtComponentCartGoods"  # POST
 SAVED_LISTS_PATH = _ORDER_PLATFORM + "selectCustomerCollectList"  # GET: names of "My Saved Lists"
 SAVED_LIST_ITEMS_PATH = _ORDER_PLATFORM + "selectCollectList"  # POST: items of one or all lists
+_ORDER_CENTER = "/api/overseas-core-platform/orderCenter/"
+ORDER_BATCHES_PATH = _ORDER_CENTER + "selectPersonBatch"  # POST: past orders, by payment
+# Detail of one payment, with the links of the files. The site only answers to its own page, which signs the call with a key.
+# This project does not imitate the signature: it opens the page and reads the answer that the page receives.
+BATCH_ORDERS_PATH = _ORDER_CENTER + "selectPersonOrder"
 CART_ADD_PATH = "/api/overseas-pcb-order/v1/smtComponentShopCart/addSmtComponentGoods"  # POST, writes!
 
 # Read-only endpoints. Adding anything here must be a conscious decision.
-ALLOWED_PATHS = frozenset({INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH})
+ALLOWED_PATHS = frozenset({INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH, ORDER_BATCHES_PATH})
+# Answers that may be read when a page of the site receives them. They are never called from here.
+WATCHED_PATHS = frozenset({BATCH_ORDERS_PATH})
 GET_PATHS = frozenset({CART_QUERY_PATH, SAVED_LISTS_PATH})
+# Files of past orders: Gerber archive of a board; parts list and placement of an assembly.
+FILE_PATHS = frozenset({"/file/download", "/file/smtFileDownload"})
+MAX_FILE_BYTES = 50 * 1024 * 1024
 # The ONLY endpoint that changes your account (adds lines to the parts cart; it never pays or
 # orders). It is reachable through ``JlcClient.write`` only, so no read helper can hit it by accident.
 WRITE_PATHS = frozenset({CART_ADD_PATH})
@@ -57,7 +68,8 @@ WRITE_PATHS = frozenset({CART_ADD_PATH})
 class Site:
     """One website and everything this project may ask from it. A path that is absent is refused.
 
-    ``post`` and ``get`` change nothing on the account; ``upload`` sends one file.
+    ``post`` and ``get`` change nothing on the account; ``files`` are received, ``upload`` sends one file; ``watched``
+    answers are only read while a page of the site receives them.
     """
 
     origin: str
@@ -65,9 +77,11 @@ class Site:
     get: frozenset[str] = frozenset()
     write: frozenset[str] = frozenset()
     upload: frozenset[str] = frozenset()
+    files: frozenset[str] = frozenset()
+    watched: frozenset[str] = frozenset()
 
 
-JLCPCB = Site(BASE_ORIGIN, post=ALLOWED_PATHS, get=GET_PATHS, write=WRITE_PATHS)
+JLCPCB = Site(BASE_ORIGIN, post=ALLOWED_PATHS, get=GET_PATHS, write=WRITE_PATHS, files=FILE_PATHS, watched=WATCHED_PATHS)
 
 
 class JlcError(RuntimeError):
@@ -103,6 +117,31 @@ class _Session:
         if "exceptionDetails" in result:
             raise JlcError(result["exceptionDetails"].get("exception", {}).get("description", "JS error"))
         return result
+
+    def answers(self, path: str, seconds: float) -> Iterator[Any]:
+        """Yield ``data`` of each answer that the page receives from ``path``, during ``seconds`` at most.
+
+        ``Network.enable`` must have been called before the page asks. Failed answers are left out: the page shows them.
+        """
+        end, urls, bodies = time.monotonic() + seconds, {}, set()
+        while (left := end - time.monotonic()) > 0:
+            try:
+                message = json.loads(self._ws.recv(timeout=left))
+            except TimeoutError:
+                return
+            event = message.get("params", {})
+            if message.get("method") == "Network.requestWillBeSent":
+                urls[event["requestId"]] = urlsplit(event["request"]["url"]).path
+            elif message.get("method") == "Network.loadingFinished" and urls.get(event["requestId"]) == path:
+                # Not ``call``: it would drop the events of the next answers.
+                self._last += 1
+                bodies.add(self._last)
+                self._ws.send(json.dumps({"id": self._last, "method": "Network.getResponseBody",
+                                          "params": {"requestId": event["requestId"]}}))
+            elif message.get("id") in bodies:
+                payload = json.loads(message.get("result", {}).get("body") or "{}")
+                if payload.get("code") == 200:
+                    yield payload.get("data") or {}
 
     def evaluate(self, expression: str, timeout: float = 60) -> Any:
         """Run a JavaScript expression in the tab, wait for its promise, return its value."""
@@ -156,6 +195,11 @@ class JlcClient:
                 yield session
         finally:
             self._browser(f"close/{tab['id']}")
+            # The browser answers before the tab is gone. The next call would then choose a tab that is dying.
+            for _ in range(20):
+                if all(other["id"] != tab["id"] for other in self._browser("list")):
+                    break
+                time.sleep(0.1)
 
     def post(self, path: str, body: Any) -> Any:
         """POST ``body`` as JSON to a read-only ``path`` and return ``response["data"]``.
@@ -175,6 +219,44 @@ class JlcClient:
         paged = {"pageSize": 100} if path == CART_QUERY_PATH else {}
         query = urlencode({**paged, **(params or {}), "_t": int(time.time() * 1000)})
         return self._call("GET", f"{path}?{query}", None)
+
+    def watch(self, page: str, path: str, wanted: Callable[[Any], bool], action: str, seconds: float = 40) -> Any:
+        """Open ``page`` and return the first ``wanted`` answer that it receives from ``path``, or ``None``.
+
+        ``action`` is a JavaScript expression run once, after the first answer when this one is not wanted: it asks the
+        page for something else, as a click would. ``path`` is never called from here.
+        """
+        if path not in self.site.watched:
+            raise ValueError(f"Endpoint not allowed (watched allow-list): {path}")
+        with self._lock, self.new_tab(page) as session:
+            # The tab may have asked before this line, so the page is loaded again under observation.
+            session.call("Network.enable")
+            session.call("Page.reload")
+            # The page does not always ask by itself. Waiting longer than its usual loading time would help nobody.
+            first = next(session.answers(path, min(12, seconds)), None)
+            if first is not None and wanted(first):
+                return first
+            session.evaluate(action)
+            return next((data for data in session.answers(path, seconds) if wanted(data)), None)
+
+    def download(self, path: str, params: dict[str, Any]) -> bytes:
+        """Receive one file of the account and return its content.
+
+        Raises ``ValueError`` for a path outside the allow-list, for a refusal of the site and for a file over 50 MiB.
+        The size is checked in the browser: a huge file must not travel through the DevTools connection first.
+        """
+        if path not in self.site.files:
+            raise ValueError(f"Endpoint not allowed (files allow-list): {path}")
+        # DevTools only carries text, hence the base64.
+        js = ("(async()=>{const r=await fetch(%s,{credentials:'include'});if(!r.ok)return {error:'HTTP '+r.status};"
+              "const b=await r.blob();if(b.size>%d)return {error:'file larger than the limit'};"
+              "return await new Promise((done,fail)=>{const f=new FileReader();f.onerror=()=>fail(f.error);"
+              "f.onload=()=>done({data:f.result.slice(f.result.indexOf(',')+1)});f.readAsDataURL(b)});})()"
+              % (json.dumps(f"{path}?{urlencode(params)}"), MAX_FILE_BYTES))
+        answer = self._in_tab(lambda session: session.evaluate(js, timeout=300))
+        if "error" in answer:
+            raise ValueError(answer["error"])
+        return base64.b64decode(answer["data"])
 
     def write(self, path: str, body: dict[str, Any]) -> Any:
         """POST to a write endpoint. Callers must have the user's consent first."""

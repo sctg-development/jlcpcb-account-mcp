@@ -33,6 +33,7 @@ Language: English (project convention).
 | `cnc.py` | JLCCNC: materials, finishes, upload of a STEP file, quote. No cart endpoint in its `Site`, on purpose |
 | `dfm.py` | JLCDFM: upload of a Gerber archive, run of the check in the page, summary in millimetres |
 | `cache.py` / `cached.py` | SQLite cache and the live-first / cache-fallback policy (see API doc, section 5) |
+| `orders.py` | Past orders and download of their files. Personal data and amounts are dropped before the answer |
 | `cart.py` | View the cart (paged), read saved lists, plan and add lines (also from a BOM) |
 | `catalog.py`, `inventory.py`, `bom.py`, `datasheets.py`, `launcher.py`, `server.py` | Search, inventory, BOM analysis, datasheets, browser start, MCP tools |
 
