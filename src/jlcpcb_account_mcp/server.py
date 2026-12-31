@@ -433,26 +433,32 @@ async def _run_quote(gerbers: Path, bom_file: Path | None, placement_file: Path 
 async def pcb_quote(ctx: Context, gerbers: str, bom: str | None = None, placement: str | None = None, boards: int = 5,
                     sides: str = "top", finish: str = "ENIG", color: str = "Green", thickness: str = "1.6mm",
                     stackup: str | None = None, vat_percent: float | None = None, pictures: str | None = None,
-                    confirmed: bool = False) -> dict[str, Any]:
+                    accepted_notice: str | None = None, only_two: bool = False, confirmed: bool = False) -> dict[str, Any]:
     """Price of a circuit board at jlcpcb.com, bare or assembled with its parts, and its delivery. Orders nothing.
 
     ``gerbers``: zip of the Gerber and drill files. ``bom`` and ``placement``: CSV files, together, for an assembly.
     The files are SENT to jlcpcb.com with the user's account, so the user must approve first; if you get
     ``needs_confirmation``, ask, then call again with ``confirmed=True``. Takes about 90 seconds with an assembly and
     opens a tab in front of the debugging browser, which must be logged in, with the site in English.
-    boards: 5, 10, 15, 20, 25, 30, 50, 75, 100... one call for each quantity. sides: "top", "bottom" or "both".
+    boards: 5, 10, 15, 20, 25, 30, 50, 75, 100... one call for each quantity.
+    only_two: with boards=5, assemble 2 and receive 3 bare: the smallest order, for a prototype. Not offered with
+    sides="both": price 5 then. sides: "top", "bottom" or "both".
     stackup: code of the site such as "JLC04161H-7628", needed when tracks have a calculated impedance.
     vat_percent: 20 for France; each method in ``shipping`` then gets ``delivered_usd``. Customs duty and the fee of the
     carrier are NOT included: tell it to the user. Prices are in USD, without coupons, on the day of the call.
     pictures: folder where the preview of both sides is saved, without anything of the account.
-    ``parts`` shows what the site understood: read ``in_stock``. After an assembly quote, run ``check_placement``.
+    accepted_notice: ONLY when the user said yes to it: "I have read the design guide." (asked for an RP2350). Without it, the
+    quote stops and gives the text of the notice. Ask the user; never fill it on your own.
+    ``left_out`` = codes without enough stock, NOT in the price. ``parts`` shows what the site understood: read ``in_stock``.
+    After an assembly quote, run ``check_placement``.
     """
     files = [f for f in (_path(gerbers), _path(bom), _path(placement)) if f]
     refusal = await _ask_upload(ctx, "jlcpcb.com", files, confirmed)
     if refusal:
         return refusal
     return {"status": "done", **await _run_quote(files[0], _path(bom), _path(placement), boards=boards, sides=sides, finish=finish, color=color,
-                                                 thickness=thickness, stackup=stackup, vat_percent=vat_percent, pictures=_path(pictures))}
+                                                 thickness=thickness, stackup=stackup, vat_percent=vat_percent, pictures=_path(pictures),
+                                                 accepted=accepted_notice, only_two=only_two)}
 
 
 @mcp.tool()

@@ -144,7 +144,8 @@ check that you are logged in; `pcb_dfm_check` then opens its own tab.
 * **Delivered price**: with `vat_percent`, each carrier gets a total with VAT. Customs duty and the fee of the carrier are not in it.
 * **Not all the parts may be in the price**: `left_out` names those without enough stock. `standard` says that a part moved the
   assembly from the "Economic" line to the dearer "Standard" one.
-* The tool never accepts a notice for you. It stops, and gives its text.
+* The tool never accepts a notice on its own. It stops, and gives its text. When you have read the design guide of the RP2350, say so: the exact
+  sentence goes in `accepted_notice`. A notice about risks is only accepted by you, on the site.
 * The site keeps the last quote as a draft, as when you leave the page yourself.
 
 `check_placement` answers a question that neither KiCad nor the site asks: *is each part turned the right way?* Both have their own angle

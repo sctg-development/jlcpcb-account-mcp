@@ -50,7 +50,8 @@ Language: English (project convention).
 * **Uploads** (`cnc_quote`, `pcb_dfm_check`, `pcb_quote`) publish a design to a third party. The user approves file names and destination
   each time. The rule lives in `server.py` (`_ask_upload`): a new tool that uploads must use it.
 * **`check_placement` uploads no file of the user**: `quote.learn` sends the codes of the parts on an empty board made by `blank_board`.
-* **A notice to accept** ("I have read... and understand the risks") is never ticked: `_to_preview` stops with its text.
+* **A notice to accept** is only ticked when the caller gives its exact sentence, one of `_SENTENCES`. Never add there a
+  sentence about risks. Else `_to_preview` stops with its text.
 * **The quote page** receives the name, the address and the code of the customer with each price. `quote.py` copies named fields only: never return
   or log a whole answer. Its pictures are cut around the drawing for the same reason.
 * The cache holds your inventory in clear text on disk (same sensitivity as `data/`).
