@@ -1,0 +1,126 @@
+"""Check of the angles: an invented board with one chip, one LED, one connector and one resistor."""
+import pytest
+
+from jlcpcb_account_mcp import placement as p
+
+
+def footprint(ref, at, pads):
+    """Text of one part of a KiCad board. ``pads``: number, x, y, width, height, hole."""
+    lines = [f'(footprint "x" (layer "F.Cu") (at {at}) (property "Reference" "{ref}" (at 0 0))']
+    for number, x, y, w, h, hole in pads:
+        turn = at.split()[2] if len(at.split()) > 2 else "0"
+        lines.append(f'(pad "{number}" {"thru_hole" if hole else "smd"} rect (at {x} {y} {turn}) (size {w} {h})'
+                     + (f" (drill {hole})" if hole else "") + ")")
+    return " ".join(lines) + ")"
+
+
+# Three leads on the left, two on the right: only one angle fits.
+CHIP = [(1, -1, -1, 1, .6, 0), (2, -1, 0, 1, .6, 0), (3, -1, 1, 1, .6, 0), (4, 1, 1, 1, .6, 0), (5, 1, -1, 1, .6, 0)]
+TWO = [(1, -1, 0, .8, .8, 0), (2, 1, 0, .8, .8, 0)]
+HOLES = [(1, -2, 0, 1.6, 1.6, 1), (2, 2, 0, 1.6, 1.6, 1), ("SH", 0, 3, 3, 3, 2)]
+BOARD = "(kicad_pcb (version 1) (setup (aux_axis_origin 100 50)) " + " ".join([
+    footprint("U1", "110 60 90", CHIP), footprint("D1", "120 60", TWO), footprint("R1", "125 60", TWO), footprint("J1", "130 60", HOLES)]) + ")"
+
+
+def drawn(pads, title="part", polar=True, turn=0):
+    """The same part as the catalogue would draw it, turned by ``turn``."""
+    return {"title": title, "polar": polar, "pads": [[str(n), *(round(v, 6) for v in p._turn(x, y, turn)), hole, min(w, h) / 2]
+                                                     for n, x, y, w, h, hole in pads]}
+
+
+BOM = "Comment,Designator,LCSC Part #\nchip,U1,C1001\nled,D1,C1002\nres,R1,C1003\nusb,J1,C1004\n"
+
+
+def cpl(angles, header="Designator,Mid X,Mid Y,Layer,Rotation"):
+    places = {"U1": (110, 60), "D1": (120, 60), "R1": (125, 60), "J1": (130, 60)}
+    return header + "\n" + "\n".join(f"{r},{x}mm,{-y}mm,Top,{angles.get(r, 0)}" for r, (x, y) in places.items())
+
+
+def parts(**changes):
+    return {"C1001": drawn(CHIP), "C1002": drawn(TWO), "C1003": drawn(TWO, "R0603", polar=False), "C1004": drawn(HOLES), **changes}
+
+
+def test_right_angles_are_clean():
+    result = p.check(BOARD, BOM, cpl({"U1": 90}), parts())
+    assert result["clean"] and result["ok"] == ["D1", "J1", "R1", "U1"] and result["corrections"] == {}
+
+
+def test_a_chip_drawn_with_another_zero_gets_its_correction():
+    result = p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1001=drawn(CHIP, turn=90)))
+    assert result["turn"][0]["ref"] == "U1" and result["turn"][0]["use_angle"] == 0
+    assert result["corrections"] == {"C1001": 270} and not result["clean"]
+
+
+def test_the_correction_makes_the_file_right():
+    wrong = parts(C1001=drawn(CHIP, turn=180))
+    added = p.check(BOARD, BOM, cpl({"U1": 90}), wrong)["corrections"]["C1001"]
+    assert p.check(BOARD, BOM, cpl({"U1": (90 + added) % 360}), wrong)["clean"]
+
+
+def test_two_leads_with_a_direction_need_a_person_but_a_resistor_does_not():
+    result = p.check(BOARD, BOM, cpl({"U1": 90, "D1": 180, "R1": 180}), parts())
+    assert [x["ref"] for x in result["look"]] == ["D1"] and "R1" in result["ok"]
+    assert "C1002" not in result["corrections"]
+
+
+def test_numbers_that_never_agree_need_a_person():
+    swapped = [(5 - n if n < 5 else 5, *rest) for n, *rest in CHIP]
+    result = p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1001=drawn(swapped)))
+    assert "disagree" in result["look"][0]["why"]
+
+
+def test_another_footprint_is_a_misfit():
+    wide = [(n, x * 3, y * 3, w, h, hole) for n, x, y, w, h, hole in CHIP]
+    assert p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1001=drawn(wide)))["misfit"][0]["ref"] == "U1"
+
+
+def test_pads_that_only_overlap_are_reported():
+    longer = [(n, x * 1.7, y, w, h, hole) for n, x, y, w, h, hole in TWO]
+    assert p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1002=drawn(longer)))["look"][0]["partly"]
+
+
+def test_holes_at_other_distances_are_reported():
+    moved = [(n, x, y + (0.31 if n == "SH" else 0), w, h, hole) for n, x, y, w, h, hole in HOLES]
+    found = p.check(BOARD, BOM, cpl({"U1": 90}), parts(C1004=drawn(moved)))["look"][0]
+    assert found["ref"] == "J1" and found["hole_mismatch_mm"] == 0.31
+
+
+def test_shield_and_joined_contacts_are_not_mistaken_for_numbers():
+    pads = {"1": ["one"], "A1": ["a1"], "SH": ["shield"]}
+    assert p._same("P1", pads) == ["one"] and p._same("A1B12", pads) == ["a1"]
+    assert p._same("SHIELD1", pads) == []
+
+
+def test_lower_side_turns_as_the_site_shows_it():
+    # Read on the preview of jlcpcb.com, 2026-12-31: a SOT-23-5 below, angle 0 then 90, seen from below: the first lead was
+    # at the lower left, then at the lower right. From above, left and right change places.
+    part = {"title": "SOT", "polar": True, "pads": [["1", -0.95, 1.15, 0, 0.2]]}
+    for angle, x in ((0, 0.95), (90, -1.15)):
+        y = 1.15 if angle == 0 else 0.95
+        assert p.compare(part, [p.Pad("1", x, y, 0.3, 0.3)], p.Place(0, 0, angle, True))["verdict"] == "ok"
+
+
+def test_origin_of_the_board_and_headers_of_kicad():
+    text = "Ref,Val,Package,PosX,PosY,Rot,Side\nU1,chip,x,10.0,-10.0,90.0,top\n"
+    assert p.check(BOARD, "Reference;LCSC\nU1;C1001\n", text, parts())["ok"] == ["U1"]
+
+
+def test_missing_things_are_never_clean():
+    result = p.check(BOARD, BOM + "x,U9,C1001\n", cpl({"U1": 90}), parts(C1004=None))
+    assert result["not_drawn"] == [{"ref": "J1", "code": "C1004"}] and result["without_place"] == ["U9"] and not result["clean"]
+
+
+def test_drawing_of_the_catalogue():
+    line = "PAD~RECT~4010~2990~10~4~11~~1~2~points~0~id"
+    part = p.catalogue_part({"title": "C0603", "dataStr": {"head": {"x": 4000, "y": "3000"}, "shape": [line, "TRACK~1"]},
+                             "customData": {"jlcPara": {"polarity": "1"}}})
+    # The catalogue gives a direction to some ceramic capacitors: the name of the package decides.
+    assert part == {"title": "C0603", "polar": False, "pads": [["1", 2.54, -2.54, 1.016, 0.508]]}
+
+
+def test_wrong_files():
+    for text in ("hello", "(kicad_sch (version 1))", "(kicad_pcb (a"):
+        with pytest.raises(ValueError):
+            p.board_pads(text)
+    with pytest.raises(ValueError):
+        p.read_placement("a,b\n1,2\n")

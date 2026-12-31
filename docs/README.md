@@ -3,7 +3,7 @@
 This project reads the user's JLCPCB parts inventory and the JLCPCB parts
 catalogue (price, MOQ, stock) through the **internal, undocumented** JSON API
 used by jlcpcb.com. It also asks JLCCNC for prices of machined parts and JLCDFM for a
-manufacturing check of a board. JLCPCB's official API only exposes the account balance.
+manufacturing check of a board, and reads the price of an assembled board. JLCPCB's official API only exposes the account balance.
 
 | Document | Content |
 |---|---|
@@ -32,6 +32,8 @@ Language: English (project convention).
 | `client.py` | CDP client. A `Site` names an origin and its allowed endpoints, one list per kind of call (`post`, `get`, `write`, `upload`). Add to cart is the only `write` |
 | `cnc.py` | JLCCNC: materials, finishes, upload of a STEP file, quote. No cart endpoint in its `Site`, on purpose |
 | `dfm.py` | JLCDFM: upload of a Gerber archive, run of the check in the page, summary in millimetres |
+| `quote.py` | Price of a board, bare or assembled. Drives the quote page and reads the answers it receives. `_BUTTONS` lists what it may press |
+| `placement.py` | Angles of the parts: pads of the catalogue against pads of the KiCad board. Pure calculation, no network |
 | `cache.py` / `cached.py` | SQLite cache and the live-first / cache-fallback policy (see API doc, section 5) |
 | `orders.py` | Past orders and download of their files. Personal data and amounts are dropped before the answer |
 | `cart.py` | View the cart (paged), read saved lists, plan and add lines (also from a BOM) |
@@ -45,6 +47,8 @@ Language: English (project convention).
 * Scripts never persist request headers, cookies or tokens.
 * All calls are throttled (800 ms between requests) and read-only, except the uploads below and **add to cart**, which the
   user must approve (exact list shown) each time; nothing is ever ordered or paid by this project.
-* **Uploads** (`cnc_quote`, `pcb_dfm_check`) publish a design to a third party. The user approves file names and destination
+* **Uploads** (`cnc_quote`, `pcb_dfm_check`, `pcb_quote`, `check_placement`) publish a design to a third party. The user approves file names and destination
   each time. The rule lives in `server.py` (`_ask_upload`): a new tool that uploads must use it.
+* **The quote page** receives the name, the address and the code of the customer with each price. `quote.py` copies named fields only: never return
+  or log a whole answer. Its pictures are cut around the drawing for the same reason.
 * The cache holds your inventory in clear text on disk (same sensitivity as `data/`).

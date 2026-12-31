@@ -6,11 +6,12 @@ successful live answer is therefore written here with its timestamp, and the
 tools fall back to it (flagged ``source: "cache"`` plus ``updated_at``) when the
 live call cannot be made.
 
-Three kinds of rows, each stamped with a UTC ISO-8601 ``updated_at``:
+Four kinds of rows, each stamped with a UTC ISO-8601 ``updated_at``:
 
 * ``inventory`` - one row per owned part (so a single line can be refreshed alone);
 * ``parts``     - one row per catalogue part (price, stock, MOQ...);
-* ``searches``  - the full answer of a catalogue search, keyed by its parameters.
+* ``searches``  - the full answer of a catalogue search, keyed by its parameters;
+* ``drawings``  - the pads of one catalogue part, or null when the catalogue does not draw it.
 
 Rows are stored as JSON blobs: the schema of the API answers changes without
 notice, and a blob never needs a migration. The cache is a convenience, never a
@@ -65,6 +66,7 @@ class Cache:
     CREATE TABLE IF NOT EXISTS parts     (code TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS searches  (key  TEXT PRIMARY KEY, label TEXT NOT NULL,
                                           data TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS drawings  (code TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS meta      (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     """
 
@@ -75,6 +77,20 @@ class Cache:
         # check_same_thread=False: tools run in worker threads (asyncio.to_thread); _lock serialises use.
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.executescript(self._SCHEMA)
+
+    # -- drawings --------------------------------------------------------------------------
+
+    def save_drawings(self, drawings: dict[str, Any]) -> None:
+        """Keep the pads of catalogue parts. ``None`` is kept too: "the catalogue does not draw it" is also an answer."""
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR REPLACE INTO drawings VALUES (?, ?, ?)",
+                                 [(code, json.dumps(data), now_iso()) for code, data in drawings.items()])
+
+    def load_drawings(self, codes: set[str]) -> dict[str, Any]:
+        """Drawings known for these codes. A code that was never seen is absent, which is not the same as ``None``."""
+        with self._lock:
+            rows = dict(self._db.execute("SELECT code, data FROM drawings").fetchall())
+        return {code: json.loads(rows[code]) for code in codes if code in rows}
 
     # -- inventory -------------------------------------------------------------------------
 
@@ -180,5 +196,5 @@ class Cache:
     def clear(self) -> None:
         """Delete everything (tests, or the user asked to start from scratch)."""
         with self._lock, self._db:
-            for table in ("inventory", "parts", "searches", "meta"):
+            for table in ("inventory", "parts", "searches", "drawings", "meta"):
                 self._db.execute(f"DELETE FROM {table}")
