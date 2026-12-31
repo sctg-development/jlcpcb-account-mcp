@@ -26,6 +26,7 @@ from .placement import catalogue_part
 _API = "/api/overseas-core-platform/"
 _HOST = "cart.jlcpcb.com"
 FREIGHT_PATH = _API + "shoppingCart/calculateGoodsFreight"  # POST: computes only
+# Answers that the page receives, named by host and path. They are read and never asked from here.
 GERBER = _HOST + _API + "order/analysisGerber"
 BOARD_PRICE = _HOST + _API + "shoppingCart/calculationGoodsCostsNew"
 MATCHES = _HOST + _API + "bomCpl/analyze/result"
@@ -34,6 +35,7 @@ ASSEMBLY_PRICE = _HOST + _API + "newShoppingCart/calculation"
 NUMBERS, DRAWINGS = "easyeda.com/api/components/searchByNumbers", "easyeda.com/api/components/searchByUuids"
 
 JLCQUOTE = Site(f"https://{_HOST}/", post=frozenset({FREIGHT_PATH}),
+                # Everything that is read. An answer outside this list is not even kept in memory.
                 watched=frozenset({GERBER, BOARD_PRICE, MATCHES, ASSEMBLY_PRICE, NUMBERS, DRAWINGS}))
 
 ARCHIVES = (".zip", ".rar")
@@ -43,7 +45,10 @@ _BUTTONS = frozenset({"NEXT", "Process BOM & CPL", "Confirm", "Bottom", "Top"})
 # Lines of the form that may be filled, with the parameter of `quote` that fills them.
 _ROWS = {"finish": "Surface Finish", "color": "PCB Color", "thickness": "PCB Thickness"}
 
-# Helpers of the page. `shown` finds the smallest visible element with this exact text.
+# Helpers of the page. `shown` finds the visible elements with this exact text, the innermost one last.
+# The form has no stable names: its classes change with each version of the site, while the words that a customer reads do
+# not. So a line is found by its label, and a value by its text at the same height. `90` leaves out the large blocks,
+# whose text holds the whole page; `300` is the right edge of the column of the labels.
 _TOOLS = """window.__q = {
   all: () => [...document.querySelectorAll('*')].filter(e => e.offsetParent && (e.innerText || '').length < 90),
   shown: text => __q.all().filter(e => e.innerText.trim() === text),
@@ -59,10 +64,12 @@ class _Page:
     """The quote page in its tab. Each method is one gesture; a gesture that finds nothing is an error, never ignored."""
 
     def __init__(self, tab: _Recorder) -> None:
+        """``tab``: a tab of ``JlcClient.record``, still empty."""
         self.tab = tab
 
     def js(self, expression: str) -> Any:
         """Run an expression with the helpers, which a change of page removes."""
+        # Given again each time: it costs a millisecond, and nothing warns when the site has loaded another page.
         self.tab.evaluate(_TOOLS)
         return self.tab.evaluate(expression)
 
@@ -76,6 +83,7 @@ class _Page:
 
     def press(self, label: str, inside: str = "document") -> None:
         """Press one of ``_BUTTONS``."""
+        # Checked here and not by the callers: this is the only door to a click by name, so the only one to guard.
         if label not in _BUTTONS:
             raise ValueError(f"Button not allowed: {label}")
         text = json.dumps(label)
@@ -86,6 +94,7 @@ class _Page:
 
     def choose(self, row: str, value: str) -> None:
         """Choose one value of a line of the form, or raise with the name of the line."""
+        # An error rather than a default: a price for another finish would look right and be wrong.
         names = json.dumps(row), json.dumps(value)
         if not self.js("(e => e ? (e.click(), true) : false)(__q.inRow(%s, %s))" % names):
             raise ValueError(f"The site does not offer {value!r} for {row!r} with this board")
@@ -100,6 +109,7 @@ def _open(page: _Page, gerbers: Path) -> dict[str, Any]:
     page.until("document.querySelectorAll('input[type=file]').length > 0 && __q.row('PCB Qty') !== null", 40, "its form")
     page.tab.answer(BOARD_PRICE, 15)  # the form is ready once it has asked for its first price
     page.tab.forget()
+    # The first box is the one of the board. The boxes of the assembly do not exist yet.
     page.tab.choose_files("input[type=file]", [gerbers])
     page.until("document.body.innerText.includes('Detected ')", 90, "the size of the board")
     return page.js("""(() => { const m = document.body.innerText.match(/Detected (\\d+) layer board of ([\\d.]+)x([\\d.]+)mm/);
@@ -108,6 +118,7 @@ def _open(page: _Page, gerbers: Path) -> dict[str, Any]:
 
 def _quantity(page: _Page, boards: int) -> None:
     """Choose the number of boards in the list of the site, which refuses the others."""
+    # `textContent` and not `innerText`: the list is closed, and the text of a hidden element is empty for the second one.
     find = f"[...document.querySelectorAll('.qty-select-list button')].filter(e => e.textContent.trim() === '{boards}').pop()"
     if not page.js(f"(e => e ? (e.click(), true) : false)({find})"):
         offered = page.js("[...document.querySelectorAll('.qty-select-list button')].map(e => +e.textContent)")
@@ -129,6 +140,7 @@ def _stackup(page: _Page, name: str) -> None:
 
 def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, Any]:
     """Ask for the assembly and give its two files. Returns the answer of the site about the parts."""
+    # The switch has no text, so it is the one element that is found by the name of its block.
     page.js("document.querySelector('#smtQuoteRef .switch-btn').click()")
     page.until("__q.row('Assembly Side') !== null", 15, "the options of the assembly")
     if sides == "both":
@@ -146,11 +158,13 @@ def _assembly(page: _Page, bom: Path, placement: Path, sides: str) -> dict[str, 
             break
         page.press("NEXT")
     page.until("document.querySelectorAll('input[type=file]').length > 1", 20, "the boxes for the parts list and the placement")
+    # Both boxes look the same: numbers are written on them, in the order of the page, parts list first.
     page.js("document.querySelectorAll('input[type=file]').forEach((e, i) => e.setAttribute('data-box', i))")
     page.tab.choose_files("input[data-box='0']", [bom])
     page.until(f"document.body.innerText.includes({json.dumps(bom.name)})", 30, "the parts list")
     page.tab.choose_files("input[data-box='1']", [placement])
     page.until(f"document.body.innerText.includes({json.dumps(placement.name)})", 30, "the placement file")
+    # The names of the files on the page prove that the site has them. The button does nothing before.
     page.tab.forget()
     page.press("Process BOM & CPL")
     answer = page.tab.answer(MATCHES, 90)
@@ -172,6 +186,7 @@ def _drawings(page: _Page, codes: set[str]) -> dict[str, dict[str, Any] | None]:
     numbers = page.tab.answer(NUMBERS, 1)
     if not drawings or not numbers:
         return {}
+    # Two answers to join: the code of a part leads to its package, and several parts share one package.
     by_id = {d["uuid"]: d for d in drawings.get("result") or []}
     found = {n["number"]: by_id.get(n.get("puuid")) for n in numbers.get("result") or []}
     return {code: catalogue_part(found[code]) if found.get(code) else None for code in codes}
@@ -188,6 +203,7 @@ def _pictures(page: _Page, folder: Path) -> list[str]:
         page.tab.pause(4)  # the models of the parts arrive one by one and nothing says when the last one is there
         box = page.js("""(b => b && {x: b.x, y: b.y, width: b.width, height: b.height})([...document.querySelectorAll('canvas,iframe')]
                          .map(e => e.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0])""")
+        # No large drawing: the site changed. Better no picture than one that shows the menu of the account.
         if not box or box["width"] < 300:
             break
         shot = page.tab.call("Page.captureScreenshot", {"format": "png", "clip": {**box, "scale": 1}})
@@ -228,6 +244,7 @@ def summarise(answer: dict[str, Any], assembled: bool) -> dict[str, Any]:
     Returns ``board_usd``, ``assembly_usd``, ``total_usd``, ``fees_usd`` of the assembly, ``weight_g`` and the lead times.
     ``unexplained_usd`` is what the named fees do not explain, when it is more than a few cents: a new fee of the site.
     """
+    # The two pages give the same numbers, but the one of the assembly wraps them once more.
     costs = answer.get("itemCosts") or answer
     board = answer.get("pcbRealMoney") or (costs.get("orderCountTolls") or {}).get("dummyMoney")
     if board is None:
@@ -237,6 +254,7 @@ def summarise(answer: dict[str, Any], assembled: bool) -> dict[str, Any]:
                               "extra_usd": d.get("price")} for d in costs.get("achieveDateList") or []]}
     if assembled:
         fees = {ours: costs["smtPriceInfo"].get(theirs) for theirs, ours in _FEES.items() if costs["smtPriceInfo"].get(theirs)}
+        # "Dummy" is the word of the site for a price before the coupons of the customer.
         assembly = answer["smtDummyMoney"]
         result.update(assembly_usd=assembly, total_usd=answer["totalRealMoney"], fees_usd={k: round(v, 2) for k, v in fees.items()})
         if abs(rest := round(assembly - sum(fees.values()), 2)) > 0.05:
@@ -281,6 +299,7 @@ def quote(client: JlcClient, gerbers: Path, bom: Path | None = None, placement: 
             progress("assembly")
             matched = _assembly(page, bom, placement, sides)
             result["parts"] = _parts(matched)
+            # The button exists before the page listens to it, hence the short pause.
             page.until("__q.shown('NEXT').length > 0", 20, "the matched parts")
             tab.pause(2)
             progress("preview")
