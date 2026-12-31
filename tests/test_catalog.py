@@ -40,9 +40,11 @@ def test_keyword_is_sanitised_of_ohm_sign():
 
 
 def test_only_read_endpoints_exist():
-    from jlcpcb_account_mcp.client import (ALLOWED_PATHS, CART_ADD_PATH, CART_PAGE_PATH, GET_PATHS, SAVED_LIST_ITEMS_PATH,
-                                           WRITE_PATHS, JlcClient)
-    assert ALLOWED_PATHS == {INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH}
+    from jlcpcb_account_mcp.client import (ALLOWED_PATHS, BATCH_ORDERS_PATH, CART_ADD_PATH, CART_PAGE_PATH, GET_PATHS,
+                                           ORDER_BATCHES_PATH, SAVED_LIST_ITEMS_PATH, WATCHED_PATHS, WRITE_PATHS, JlcClient)
+    assert ALLOWED_PATHS == {INVENTORY_PATH, CATALOG_PATH, CART_PAGE_PATH, SAVED_LIST_ITEMS_PATH, ORDER_BATCHES_PATH}
+    # Signed by the page of the site: read there, never called from here.
+    assert WATCHED_PATHS == {BATCH_ORDERS_PATH}
     # The single write endpoint (add to cart) must never be reachable through the read methods.
     assert WRITE_PATHS == {CART_ADD_PATH} and CART_ADD_PATH not in ALLOWED_PATHS | GET_PATHS
     try:

@@ -202,6 +202,23 @@ are never changed.
 that quantity (replacement cost, not purchase cost). Parts absent from the
 catalogue (Global Sourcing, withdrawn) are not valued.
 
+## Past orders and their files
+
+Found on 2026-12-31 on `/user-center/orders/`. All calls are read only.
+
+| Call | Body or parameters | Use |
+|---|---|---|
+| POST `/api/overseas-core-platform/orderCenter/selectPersonBatch` | `fromType: 3, orderBusinessSystemType: "0", currentPage, pageRows: 15` | payments (`batchNum`), each with its `orderInfoVOList[].orderCode` |
+| **watched**, `/api/overseas-core-platform/orderCenter/selectPersonOrder` | asked by the page itself | orders of one payment, in `unionOrderInfoVOList[].myOrdersRecord` |
+| GET `/file/download` | taken from `myOrdersRecord.orderFileUrl` | Gerber archive of a board |
+| GET `/file/smtFileDownload` | taken from `bomFileUrl` and `coordinateFileUrl` | files of an assembly |
+
+- `Y1-1234567A` on the website is the order `Y1` followed by the customer code.
+- `selectPersonOrder` refuses a direct call (`code 29003`): the page signs it with a key that it exchanged with the site.
+  This project does not imitate the signature. `JlcClient.watch` opens the page, lets it search, and reads what it receives.
+- The answers also hold names, addresses, telephone numbers and amounts. `orders.py` never returns them.
+- A failed download is a page or a JSON message with the HTTP status 200, not an error.
+
 ## Related: the official Open API (not used here)
 
 JLCPCB also has a documented, key-signed API at `https://open.jlcpcb.com`

@@ -11,7 +11,7 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
 
-from . import bom, cached, cart, catalog, cnc, datasheets, dfm, inventory, launcher
+from . import bom, cached, cart, catalog, cnc, datasheets, dfm, inventory, launcher, orders
 from .cache import Cache
 from .client import JlcClient
 
@@ -203,6 +203,29 @@ async def download_datasheets(codes: list[str], directory: str) -> list[dict[str
     parts = [p for _, p in found if p is not None]
     results += await asyncio.to_thread(datasheets.download_datasheets, parts, Path(directory))
     return sorted(results, key=lambda r: r["code"])
+
+
+@mcp.tool()
+async def my_orders(query: str = "") -> list[dict[str, Any]]:
+    """Read-only: your past JLCPCB orders, newest first, grouped by payment.
+
+    ``query`` keeps the payments that contain this text in an order number, a type, a status or a date
+    ("Y1", "order_pcb", "shipped", "2023-07"). No price, address or telephone number is returned.
+    """
+    found = await asyncio.to_thread(orders.list_batches, _client)
+    # A number copied from the website carries the customer code after a dash; a date also has dashes, but starts with a digit.
+    q = (orders.order_code(query) if query[:1].isalpha() else query).lower().strip()
+    return [b for b in found if q in str(b).lower()]
+
+
+@mcp.tool()
+async def download_order_files(order: str, directory: str) -> dict[str, Any]:
+    """Download again the production files of one of YOUR past orders into ``directory``.
+
+    ``order`` is the number shown by the website ("Y1-1234567A" or "Y1"). A board gives its Gerber archive, an
+    assembly ("SMT...") its parts list and placement file. Existing files are kept. Nothing is ordered or changed.
+    """
+    return await asyncio.to_thread(orders.download_files, _client, order, Path(directory).expanduser())
 
 
 class _CartConsent(BaseModel):
