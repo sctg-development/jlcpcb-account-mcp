@@ -1,0 +1,12 @@
+{
+  "about": "What this project is for, shown on the map of the projects. Change it here when the project changes. role: 44 characters at most.",
+  "group": "base",
+  "fr": {
+    "role": "Lien avec le fabricant de cartes",
+    "text": "Lit le compte ouvert chez le fabricant de cartes électroniques : composants en stock, catalogue, contrôle d’une liste de pièces et des fichiers de fabrication. Il ne commande et ne paie jamais."
+  },
+  "en": {
+    "role": "Link to the board manufacturer",
+    "text": "Reads the account at the manufacturer of the electronic boards: parts in stock, catalogue, check of a parts list and of the manufacturing files. It never orders and never pays."
+  }
+}
