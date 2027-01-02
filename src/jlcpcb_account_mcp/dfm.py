@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Manufacturing check (DFM) of a printed circuit board by jlcdfm.com, from its Gerber files.
 
 The site has no address that returns the result. It prepares the board on its server, then the page itself measures it,
@@ -97,6 +99,8 @@ def analyse(client: JlcClient, record: str, timeout: float = 300, examples: int 
 
 def _millimetres(shape: list[Any]) -> tuple[list[float], float | None]:
     """Place of a remark and, when it is a distance, its length. A distance is drawn as ``x, y, "L", x, y``."""
+    # A shape mixes numbers with words ("L", "CIRCLE"...). Its first two numbers are taken as its place.
+    # For Python, True is a number as well: it must not count as one here.
     numbers = [v for v in shape if isinstance(v, (int, float)) and not isinstance(v, bool)]
     place = [round(v * MIL, 3) for v in numbers[:2]]
     if len(shape) == 5 and shape[2] == "L":
@@ -126,6 +130,7 @@ def summarise(result: dict[str, Any], examples: int = 5) -> dict[str, Any]:
     for action in result["actions"]:
         for number, rule in enumerate(action["categories"]):
             places, found = [], 0
+            # An action without results has nothing to report: its rules end in ``clean``.
             for layer in action["results"] or []:
                 here = [m for m in layer.get("meas") or [] if m["cat_num"] == number]
                 # "truncate" exists only for the layers whose list was shortened; it holds the number before the cut.
@@ -142,6 +147,7 @@ def summarise(result: dict[str, Any], examples: int = 5) -> dict[str, Any]:
                 continue
             order = {"error": 0, "warning": 1, "ok": 2}
             places.sort(key=lambda p: (order[p["level"]], p["length_mm"] or 0))
+            # Only a distance has a length to compare with the limits. A rule that gives none has no worst value.
             lengths = [p["length_mm"] for p in places if p["length_mm"] is not None]
             remarks.append({
                 "rule": rule["name"], "title": title, "why": rule["language"]["details"].get("en"),
@@ -149,10 +155,12 @@ def summarise(result: dict[str, Any], examples: int = 5) -> dict[str, Any]:
                 "found": found, "worst_mm": min(lengths) if lengths else None,
                 "limits_mm": [round(v * MIL, 3) for v in rule["range"][:2]] if rule.get("range") else None,
                 "examples": [p for p in places if p["level"] != "ok"][:examples]})
+    # One error comes before any number of warnings.
     remarks.sort(key=lambda r: (-r["errors"], -r["warnings"]))
     base = result.get("check", {}).get("board_base_info", {})
     holes, size = (base.get("drill_sum") or {}).get("holes") or {}, base.get("size") or {}
     return {"board": {"layers": base.get("cu_layers"), "holes": holes.get("total"),
+                      # The size of the board is in inches, unlike the remarks, which are in thousandths of an inch.
                       "size_mm": [round(size[k] * 25.4, 2) for k in ("x", "y") if size.get(k)],
                       "files": [f["name"] for f in result.get("files") or []]},
             "errors": sum(r["errors"] for r in remarks), "warnings": sum(r["warnings"] for r in remarks),

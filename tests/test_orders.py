@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Past orders: personal data must never come out, and a name chosen by the website must never leave the folder."""
 import json
 

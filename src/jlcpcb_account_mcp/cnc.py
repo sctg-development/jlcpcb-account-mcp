@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """CNC machining quotes of jlccnc.com: materials, finishes, prices and shipping for your own 3D models.
 
 The site prices a STEP file by itself, in seconds. This module asks for the same prices and never goes further: no
@@ -48,6 +50,7 @@ def materials(client: JlcClient) -> list[dict[str, Any]]:
     for category in client.get(MATERIALS_PATH):
         for m in category["cncMaterialVoList"]:
             tolerances, looks = m["cncToleranceVOS"], m["cncRoughnessList"]
+            # Names lead to identifiers: the user writes names, and the price is asked with identifiers.
             found.append({
                 "name": m["materialName"], "category": category["materialCategoryName"], "id": m["materialAccessId"],
                 "thickness_mm": [m["thicknessLimitMin"], m["thicknessLimitMax"]],
@@ -89,10 +92,12 @@ def _finish_request(offered: list[dict[str, Any]], finish: str) -> dict[str, Any
     name, *wanted = [part.strip() for part in finish.split("/")]
     chosen = _pick(offered, "name", name, "finish")
     ids, option = [], chosen["options"]
+    # Each choice carries the next level, so the number of levels depends on the choices themselves.
     while option:
         choice = _pick(option["choices"], "value", wanted.pop(0), option["name"].lower()) if wanted else option["choices"][0]
         ids.append(choice["id"])
         option = choice["next"]
+    # A level that this finish does not have. Ignored in silence, it would give the price of another finish.
     if wanted:
         raise ValueError(f"The finish {name!r} has no option for {' / '.join(wanted)!r}")
     return {"craftAccessId": chosen["id"], "craftAttributeAccessId": ids}
@@ -112,6 +117,7 @@ def upload_model(client: JlcClient, file: Path, timeout: float = 120, pause: flo
     if sent.get("errorMsg"):
         raise JlcError(f"{file.name}: {sent['errorMsg']}")
     ids = [sent["fileInfoAccessId"]]
+    # The upload only stores the file. The size and the volume, which the price needs, come from this analysis.
     client.post(ANALYSE_PATH, ids)
     end = time.monotonic() + timeout
     while True:
@@ -141,6 +147,7 @@ def quote(client: JlcClient, model: dict[str, Any], material: str, finish: str |
     if quantity < 1:
         raise ValueError("quantity must be 1 or more")
     kind = _pick(materials(client), "name", material, "material")
+    # These tables are {name: identifier}. `_pick` wants a list, and gives the error that names the choices.
     levels = lambda table, wanted, what: _pick([{"name": n, "id": i} for n, i in table.items()], "name", wanted, what)
     crafts = [_finish_request(finishes(client, kind["id"]), finish)] if finish else []
     x, y, z = model["size_mm"]

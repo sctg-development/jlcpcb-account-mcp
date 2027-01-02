@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Your own JLCPCB parts inventory ("My Inventory") and its valuation."""
 
 from __future__ import annotations

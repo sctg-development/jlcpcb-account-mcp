@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """JLCPCB parts cart: read it, and add lines to it (never checkout).
 
 Endpoints were found by watching the website (see docs/jlcpcb-internal-api.md, section 4):

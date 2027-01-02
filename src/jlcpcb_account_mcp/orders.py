@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Past orders of the user: list them, and download again the production files that were sent with them.
 
 Read only: nothing here cancels, repeats or pays an order. The website answers with postal addresses, telephone numbers

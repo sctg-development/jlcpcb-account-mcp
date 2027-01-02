@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Check the placement file of an assembly: is each part turned as the catalogue draws it?
 
 Why it exists: the angle zero of a part is not the same in KiCad and in the catalogue of JLCPCB. A placement file that

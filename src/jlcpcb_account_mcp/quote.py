@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Price of a circuit board, bare or assembled, as the quote page of jlcpcb.com computes it. Orders nothing.
 
 The page signs its calls with a key, and this project does not imitate that signature. So this module opens the page in a
