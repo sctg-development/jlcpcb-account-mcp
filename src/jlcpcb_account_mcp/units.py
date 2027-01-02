@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Parsing and comparison of electronic quantities such as ``62.5mW`` or ``1k\u03a9``.
 
 JLCPCB returns component attributes as display strings. To answer questions like

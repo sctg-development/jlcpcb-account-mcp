@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """MCP server entry point: exposes the tools to an AI assistant."""
 
 from __future__ import annotations

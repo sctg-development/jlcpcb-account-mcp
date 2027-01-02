@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Parses tests/sample.csv: an invented board, in the exact format of a KiCad BOM export (a quoted CSV with 11 columns).
 
 The board does not exist. This repository is public: never put the BOM of a real product here.

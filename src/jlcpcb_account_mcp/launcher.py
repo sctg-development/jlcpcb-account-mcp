@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Find and start a Chromium-based browser with the DevTools port this server needs.
 
 The server never touches your password or cookies: it drives a browser *you* logged in

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Same-origin HTTP client that reuses the browser session you are logged in with.
 
 Design choice: this project never sees your password, cookies or tokens. It talks

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Local SQLite cache of your inventory, catalogue parts and search results.
 
 Why it exists: the live API goes through a logged-in browser tab, so it fails

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Cross-check a bill of materials (BOM) with your inventory and the catalogue."""
 
 from __future__ import annotations

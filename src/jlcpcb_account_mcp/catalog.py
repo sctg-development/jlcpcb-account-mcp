@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Catalogue search and part lookup on top of ``selectSmtComponentList/v2``.
 
 Quirks of that endpoint (all verified against the live site, see

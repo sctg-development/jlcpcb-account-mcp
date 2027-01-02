@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Live-first access to inventory / catalogue with the local cache as a fallback.
 
 Policy (kept in one place so every tool behaves the same):
@@ -40,6 +42,7 @@ def _safe(write: Callable[[], Any]) -> None:
 
 
 def _describe(exc: Exception) -> str:
+    """Short text of an error for the answer. The class name tells a closed browser from a refusal of the API."""
     return f"{type(exc).__name__}: {exc}"
 
 
@@ -56,10 +59,12 @@ def get_inventory(client: catalog._Poster, cache: Cache, use_cache: str = "fallb
                 raise
             error = exc
         else:
+            # Taken here and not from the write: when the cache is broken, the live answer still has its date.
             stamp = now_iso()
             _safe(lambda: cache.replace_inventory(items))
             return {"items": items, "source": "live", "updated_at": stamp}
     items, stamp = cache.load_inventory()
+    # No date means no line at all: nothing was ever stored, or the last full refresh found an empty inventory.
     if stamp is None:
         if error:
             raise error
@@ -74,6 +79,7 @@ def refresh_inventory_lines(client: catalog._Poster, cache: Cache, codes: list[s
     """Refresh single inventory lines. A code absent from the live inventory is removed from the cache."""
     report = []
     for code in codes:
+        # The keyword only narrows the answer of the site: keep the line that has exactly this code.
         live = [i for i in inventory.fetch_inventory(client, keyword=code) if i["code"] == code]
         stamp = cache.upsert_inventory_line(code, live[0] if live else None)
         report.append({"code": code, "status": "updated" if live else "not_in_inventory", "updated_at": stamp,
@@ -95,13 +101,15 @@ def get_part(client: catalog._Poster, cache: Cache, code: str, use_cache: str = 
             error = exc
         else:
             stamp = now_iso()
-            # A code JLCPCB no longer lists must not keep a stale price in the cache.
+            # Nothing to store for an unknown code. A copy made when the code was still listed stays, with its old date.
             if part:
                 _safe(lambda: cache.put_part(code, part))
             return {"part": part, "source": "live", "updated_at": stamp}
     hit = cache.get_part(code)
     if hit is None:
         if error:
+            # Not an error here, unlike the two other kinds of data: "unknown part" is a normal answer. The missing
+            # date tells that no copy was found.
             raise error
         return {"part": None, "source": "cache", "updated_at": None}
     result = {"part": hit[0], "source": "cache", "updated_at": hit[1]}
@@ -119,6 +127,7 @@ def search(client: catalog._Poster, cache: Cache, keyword: str, use_cache: str =
     """
     params = {"keyword": keyword, **options}
     key = search_key(**params)
+    # What a person reads in the list of the cached searches. Options without a value would only make it longer.
     label = " ".join(str(v) for v in params.values() if v not in (None, "", {}, False))
     error = None
     if use_cache != "only":
@@ -129,6 +138,7 @@ def search(client: catalog._Poster, cache: Cache, keyword: str, use_cache: str =
                 raise
             error = exc
         else:
+            # Each part found can then answer `get_part` when the browser is closed.
             _safe(lambda: cache.put_parts(result["matches"]))
             _safe(lambda: cache.put_search(key, label, {"params": params, "result": result}))
             return {**result, "source": "live", "updated_at": now_iso(), "search_key": key}
@@ -153,6 +163,7 @@ def refresh_searches(client: catalog._Poster, cache: Cache, keys: list[str] | No
         if stored is None:  # deleted between list and get: nothing to refresh
             continue
         params = dict(stored[0]["params"])
+        # "never": an old copy given back here would look like a successful refresh.
         answer = search(client, cache, params.pop("keyword"), use_cache="never", **params)
         report.append({"key": entry["key"], "label": entry["label"], "updated_at": answer["updated_at"],
                        "matches": len(answer["matches"])})

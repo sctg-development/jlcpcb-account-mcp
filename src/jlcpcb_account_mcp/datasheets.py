@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Download component datasheets (PDF) referenced by the JLCPCB catalogue.
 
 The catalogue row of a part carries two links (see ``catalog.to_part``): a signed link on
