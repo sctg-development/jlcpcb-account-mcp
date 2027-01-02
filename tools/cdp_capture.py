@@ -1,3 +1,5 @@
+# Copyright (c) 2026 SCTG Development - Ronan Le Meillat
+# SPDX-License-Identifier: MIT
 """Record the JSON API calls a jlcpcb.com tab makes while YOU click around (cross-platform).
 
 Python twin of ``cdp-capture.ps1``. Usage::
@@ -25,6 +27,11 @@ from websockets.sync.client import connect
 
 
 def main() -> None:
+    """Listen for the given time, write one file for each response, then ``index.json`` that lists the calls.
+
+    Needs a browser already started with its debugging port open (``--port``). Ctrl+C loses the index, not the
+    responses.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--seconds", type=int, default=120)
@@ -42,6 +49,7 @@ def main() -> None:
     next_id = [100]
 
     def send(ws, method, params=None, session=None) -> int:
+        """Send one command and return its id: the answer comes later, among the events, with the same id."""
         next_id[0] += 1
         msg = {"id": next_id[0], "method": method, "params": params or {}}
         if session:
@@ -49,12 +57,14 @@ def main() -> None:
         ws.send(json.dumps(msg))
         return next_id[0]
 
+    # No size limit: a list of parts can be larger than what the library accepts by default.
     with connect(version["webSocketDebuggerUrl"], max_size=None) as ws:
         send(ws, "Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})
         send(ws, "Target.setDiscoverTargets", {"discover": True})
         deadline = time.monotonic() + args.seconds
         while time.monotonic() < deadline:
             try:
+                # A short wait, so that the end of the recording is respected even when the tabs are silent.
                 msg = json.loads(ws.recv(timeout=1))
             except TimeoutError:
                 continue
@@ -72,6 +82,7 @@ def main() -> None:
                     and p["request"]["method"] != "OPTIONS" and "analytics" not in p["request"]["url"]:
                 pending[(sess, p["requestId"])] = {"url": p["request"]["url"], "method": p["request"]["method"],
                                                    "post": p["request"].get("postData")}
+            # The body can only be asked for once it has arrived completely, not when the request leaves.
             elif method == "Network.loadingFinished" and (sess, p["requestId"]) in pending:
                 calls[send(ws, "Network.getResponseBody", {"requestId": p["requestId"]}, sess)] = (sess, p["requestId"])
             elif msg.get("id") in calls:
